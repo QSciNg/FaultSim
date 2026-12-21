@@ -3,7 +3,7 @@
 /// @brief Aggregate includes for the focused FaultSim utility modules.
 ///
 /// Includes the focused utility headers used across FaultSim: shared types,
-/// operation names, numeric and string helpers, paths, serialization and data I/O.
+/// operation names, numeric and string helpers, GF(2) linear algebra, paths, serialization and data I/O.
 /// Implementations remain in their corresponding modules.
 ///
 /// Author: Mark Myers II with the aid of Codex
@@ -15,6 +15,7 @@
 
 #include <Simulation/Utility/CircuitLayout.hpp>
 #include <Simulation/Utility/DataIO.hpp>
+#include <Simulation/Utility/Mod2.hpp>
 #include <Simulation/Utility/Numeric.hpp>
 #include <Simulation/Utility/Operations.hpp>
 #include <Simulation/Utility/Paths.hpp>
