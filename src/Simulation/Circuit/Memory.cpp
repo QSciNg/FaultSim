@@ -95,13 +95,19 @@ static constexpr std::size_t MEMORY_MAX_QUBIT_COUNT =
 /// @brief Parsed form of a single-component Memory argument, i.e. anything other than WRST or AVG.
 ////////////////////////////////////////////////////////////
 struct MemoryArguments {
-    /// Prepared Pauli eigenstate of every logical qubit as sign and axis, e.g. "+Z".
+    ////////////////////////////////////////////////////////////
+    /// @brief Prepared Pauli eigenstate of every logical qubit as sign and axis, e.g. "+Z".
+    ////////////////////////////////////////////////////////////
     std::string initialState;
 
-    /// Pauli eigenstate projected onto at readout; equals initialState when the argument omits it.
+    ////////////////////////////////////////////////////////////
+    /// @brief Pauli eigenstate projected onto at readout; equals initialState when the argument omits it.
+    ////////////////////////////////////////////////////////////
     std::string projectionState;
 
-    /// Number of logical qubits.
+    ////////////////////////////////////////////////////////////
+    /// @brief Number of logical qubits.
+    ////////////////////////////////////////////////////////////
     std::size_t qubitCount = 1;
 };
 
