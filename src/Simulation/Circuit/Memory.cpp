@@ -91,38 +91,89 @@ static constexpr std::size_t MEMORY_MAX_QUBIT_COUNT =
     std::size_t{std::numeric_limits<QubitCoordinates::value_type>::max()} + 1;
 
 ////////////////////////////////////////////////////////////
-/// @brief Separates the optional trailing `k=N` field from the state part of Memory arguments.
-///
-/// @param circuitArgs Argument string inside `Memory(...)`.
-/// @return {state part, logical qubit count}; the count is 1 when the field is absent.
-/// @throws std::invalid_argument If N is not an integer from 1 to MEMORY_MAX_QUBIT_COUNT, or the field accompanies
-///         WRST or AVG.
+/// @struct MemoryArguments
+/// @brief Parsed form of a single-component Memory argument, i.e. anything other than WRST or AVG.
 ////////////////////////////////////////////////////////////
-static std::pair<std::string, std::size_t> SplitQubitCount(const std::string& circuitArgs) {
-  const std::size_t delimiter = circuitArgs.rfind('|');
-  if (delimiter == std::string::npos) {
-    return {circuitArgs, 1};
-  }
-  const std::string field = std::get<0>(SplitStringFirstDelimiter(circuitArgs.substr(delimiter + 1), '|'));
-  if (!field.starts_with(MEMORY_QUBIT_COUNT_PREFIX)) {
-    return {circuitArgs, 1};
+struct MemoryArguments {
+    /// Prepared Pauli eigenstate of every logical qubit as sign and axis, e.g. "+Z".
+    std::string initialState;
+
+    /// Pauli eigenstate projected onto at readout; equals initialState when the argument omits it.
+    std::string projectionState;
+
+    /// Number of logical qubits.
+    std::size_t qubitCount = 1;
+};
+
+////////////////////////////////////////////////////////////
+/// @brief Parses one Pauli eigenstate into sign and uppercase axis.
+///
+/// @param state Pauli axis (case-insensitive) with an optional sign, defaulting to positive.
+/// @return Sign and axis, e.g. "+Z".
+/// @throws std::invalid_argument If @p state is not a Pauli eigenstate.
+////////////////////////////////////////////////////////////
+static std::string ParsePauliEigenstate(const std::string& state) {
+  char sign = '+';
+  char axis = '\0';
+
+  if (state.size() == 2 && (state[0] == '+' || state[0] == '-')) {
+    sign = state[0];
+    axis = std::toupper(state[1]);
+  } else if (state.size() == 1) {
+    axis = std::toupper(state[0]);
+  } else {
+    throw std::invalid_argument("Memory: invalid Pauli eigenstate: '" + state + "'");
   }
 
-  const std::size_t qubitCount =
-      ParsePositiveSize(field.substr(MEMORY_QUBIT_COUNT_PREFIX.size()), "Memory logical qubit count k");
-  if (qubitCount > MEMORY_MAX_QUBIT_COUNT) {
-    throw std::invalid_argument(
-        "Memory: logical qubit count k exceeds " + std::to_string(MEMORY_MAX_QUBIT_COUNT) + " in '" + circuitArgs +
-        "'");
+  if (axis != 'X' && axis != 'Y' && axis != 'Z') {
+    throw std::invalid_argument("Memory: unknown axis in Pauli state: '" + state + "'");
   }
-  const std::string states = circuitArgs.substr(0, delimiter);
-  const std::string mode = std::get<0>(SplitStringFirstDelimiter(states, '|'));
-  if (mode == MEMORY_WRST || mode == MEMORY_AVG) {
-    throw std::invalid_argument(
-        "Memory: " + mode + " is defined for one logical qubit and takes no k field; list the states instead, e.g. " +
-        "Memory(+Z|k=" + std::to_string(qubitCount) + "), Memory(+X|k=" + std::to_string(qubitCount) + ")");
+
+  return std::string(1, sign) + axis;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Parses and validates a Memory argument of the form `rho[|phi][|k=N]`.
+///
+/// @param circuitArgs Argument string inside `Memory(...)`, canonical or not.
+/// @return Parsed states and logical qubit count, which is 1 when the `k=N` field is absent.
+/// @throws std::invalid_argument If a state is not a Pauli eigenstate (including WRST and AVG, which name several
+///         components), N is not an integer from 1 to MEMORY_MAX_QUBIT_COUNT, or N > 1 is combined with a projection
+///         that differs from rho.
+////////////////////////////////////////////////////////////
+static MemoryArguments ParseMemoryArguments(const std::string& circuitArgs) {
+  MemoryArguments arguments;
+  std::string states = circuitArgs;
+
+  const std::size_t delimiter = circuitArgs.rfind('|');
+  if (delimiter != std::string::npos) {
+    const std::string field = std::get<0>(SplitStringFirstDelimiter(circuitArgs.substr(delimiter + 1), '|'));
+    if (field.starts_with(MEMORY_QUBIT_COUNT_PREFIX)) {
+      states = circuitArgs.substr(0, delimiter);
+      arguments.qubitCount =
+          ParsePositiveSize(field.substr(MEMORY_QUBIT_COUNT_PREFIX.size()), "Memory logical qubit count k");
+      if (arguments.qubitCount > MEMORY_MAX_QUBIT_COUNT) {
+        throw std::invalid_argument(
+            "Memory: logical qubit count k exceeds " + std::to_string(MEMORY_MAX_QUBIT_COUNT) + " in '" + circuitArgs +
+            "'");
+      }
+    }
   }
-  return {states, qubitCount};
+
+  const auto [initialState, projectionState] = SplitStringFirstDelimiter(states, '|');
+  if (initialState == MEMORY_WRST || initialState == MEMORY_AVG) {
+    throw std::invalid_argument(
+        "Memory: " + initialState + " is defined for one logical qubit and takes no other fields; list the states " +
+        "instead, e.g. Memory(+Z|k=2), Memory(+X|k=2). Got '" + circuitArgs + "'");
+  }
+  arguments.initialState = ParsePauliEigenstate(initialState);
+  arguments.projectionState = projectionState.empty() ? arguments.initialState : ParsePauliEigenstate(projectionState);
+
+  if (arguments.qubitCount > 1 && arguments.initialState != arguments.projectionState) {
+    throw std::invalid_argument(
+        "Memory: a separate projection state requires one logical qubit: '" + circuitArgs + "'");
+  }
+  return arguments;
 }
 
 ////////////////////////////////////////////////////////////
@@ -194,11 +245,7 @@ Memory::Memory(
   for (const auto& componentCircuitConfig : componentCircuitConfigs) {
     auto [_, componentMemoryArgs] = ParseParameterizedIdentifier(componentCircuitConfig);
 
-    const auto [states, qubitCount] = SplitQubitCount(componentMemoryArgs);
-    auto [inputState, projectionState] = SplitStringFirstDelimiter(states, '|');
-    if (projectionState.empty()) {
-      projectionState = inputState;
-    }
+    const auto [inputState, projectionState, qubitCount] = ParseMemoryArguments(componentMemoryArgs);
     const std::vector<QubitCoordinates> logicalQubits = BuildMemoryQubits(qubitCount);
     PauliEigenstate initializationState;
     if (inputState != "+Z") {
@@ -264,48 +311,15 @@ std::string Memory::NormalizeArgumentFormat(const std::string& circuitArgs) {
     return circuitArgs;
   }
 
-  auto Normalize = [](const std::string& raw) -> std::string {
-    char sign = '+';
-    char axis = '\0';
-
-    if ((raw[0] == '+' || raw[0] == '-') && raw.size() == 2) {
-      sign = raw[0];
-      axis = std::toupper(raw[1]);
-    } else if (raw.size() == 1) {
-      axis = std::toupper(raw[0]);
-    } else {
-      throw std::invalid_argument("Memory::NormalizeArgumentFormat - Invalid Pauli eigenstate: '" + raw + "'");
-    }
-
-    const std::unordered_set<char> validAxes = {'X', 'Y', 'Z'};
-    if (!validAxes.contains(axis)) {
-      throw std::invalid_argument("Memory::NormalizeArgumentFormat - Unknown axis in Pauli state: '" + raw + "'");
-    }
-
-    return std::string(1, sign) + axis;
-  };
-
-  const auto [states, qubitCount] = SplitQubitCount(circuitArgs);
-  auto [initalState, projectionState] = SplitStringFirstDelimiter(states, '|');
-  if (projectionState.empty()) {
-    projectionState = initalState;
+  const auto [initialState, projectionState, qubitCount] = ParseMemoryArguments(circuitArgs);
+  std::string normalizedArgs = initialState;
+  if (projectionState != initialState) {
+    normalizedArgs += "|" + projectionState;
   }
-
-  initalState = Normalize(initalState);
-  projectionState = Normalize(projectionState);
-
   if (qubitCount > 1) {
-    if (initalState != projectionState) {
-      throw std::invalid_argument(
-          "Memory::NormalizeArgumentFormat - A separate projection state requires one logical qubit: '" + circuitArgs +
-          "'");
-    }
-    return initalState + "|" + std::string(MEMORY_QUBIT_COUNT_PREFIX) + std::to_string(qubitCount);
+    normalizedArgs += "|" + std::string(MEMORY_QUBIT_COUNT_PREFIX) + std::to_string(qubitCount);
   }
-  if (initalState == projectionState) {
-    return initalState;
-  }
-  return initalState + "|" + projectionState;
+  return normalizedArgs;
 }
 
 std::vector<std::string> Memory::GetComponentCircuitConfigurations(const std::string& circuitArgs) {
@@ -333,16 +347,14 @@ std::vector<std::string> Memory::GetComponentCircuitConfigurations(const std::st
 }
 
 std::pair<std::size_t, std::size_t> Memory::GetLogicalQubitAndGateCount(const std::string& circuitArgs) {
-  return {SplitQubitCount(NormalizeArgumentFormat(circuitArgs)).second, 0};
+  if (circuitArgs == MEMORY_WRST || circuitArgs == MEMORY_AVG) {
+    return {1, 0};
+  }
+  return {ParseMemoryArguments(circuitArgs).qubitCount, 0};
 }
 
 bool Memory::HasSPAMErrors(const std::string& circuitArgs, Noise& noise) {
-  const auto [states, qubitCount] = SplitQubitCount(circuitArgs);
-  auto [inputState, projectionState] = SplitStringFirstDelimiter(states, '|');
-  if (projectionState.empty()) {
-    projectionState = inputState;
-  }
-
+  const auto [inputState, projectionState, qubitCount] = ParseMemoryArguments(circuitArgs);
   const std::vector<QubitCoordinates> logicalQubits = BuildMemoryQubits(qubitCount);
   return IsNoisyOnAnyQubit(noise, 0, INITIALIZATION_OPERATIONS.at(inputState), logicalQubits) ||
       IsNoisyOnAnyQubit(noise, 2, OBSERVABLE_OPERATIONS.at(projectionState), logicalQubits);
