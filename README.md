@@ -79,7 +79,8 @@ observables it measures at the end. The logical error rate is measured on this c
 it onto physical qubits.
 
 - **`Memory`**: prepares a logical Pauli eigenstate, idles and reads it back; `Memory(AVG)` averages over the six
-  eigenstates and `Memory(WRST)` takes the worst one
+  eigenstates and `Memory(WRST)` takes the worst one; `Memory(+Z|k=12)` prepares 12 logical qubits in the same
+  eigenstate and requires all of them to remain in the same state at the end
 - **`BellPair`**: prepares a Bell state and measures its fidelity or a Pauli correlation
 - **`Random`**: random Clifford circuits, generated from their identifier, so the same identifier gives the same
   circuit on every machine

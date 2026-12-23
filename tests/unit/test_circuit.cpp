@@ -1834,6 +1834,75 @@ TEST_F(CircuitTest, MemoryArgumentNormalization) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief The k field is canonicalized, dropped for one qubit, and rejected where only one qubit is defined.
+////////////////////////////////////////////////////////////
+TEST_F(CircuitTest, MemoryQubitCountArgument) {
+  EXPECT_EQ(Memory::NormalizeArgumentFormat("+Z|k=12"), "+Z|k=12");
+  EXPECT_EQ(Memory::NormalizeArgumentFormat(" z | k=012 "), "+Z|k=12");
+  EXPECT_EQ(Memory::NormalizeArgumentFormat("+X|+X|k=2"), "+X|k=2");
+  EXPECT_EQ(Memory::NormalizeArgumentFormat("+Z|k=1"), "+Z");
+  EXPECT_EQ(Memory::NormalizeArgumentFormat("+X|-Z|k=1"), "+X|-Z");
+  EXPECT_EQ(Memory::NormalizeArgumentFormat("+Z|k=65536"), "+Z|k=65536");
+
+  for (const std::string invalid :
+       {"+Z|k=0",
+        "+Z|k=-2",
+        "+Z|k=",
+        "+Z|k=two",
+        "+Z|k=2.5",
+        "+Z|k=65537",
+        "k=2",
+        "+Z|k=2|k=2",
+        "+Z|k=2|+Z",
+        "+X|-Z|k=2",
+        "AVG|k=2",
+        "WRST|k=2",
+        "AVG|k=1",
+        "WRST|k=1"}) {
+    EXPECT_THROW(Memory::NormalizeArgumentFormat(invalid), std::invalid_argument) << invalid;
+    EXPECT_THROW(Memory::GetComponentCircuitConfigurations(invalid), std::invalid_argument) << invalid;
+  }
+
+  EXPECT_EQ(Memory::GetComponentCircuitConfigurations("z|k=3"), std::vector<std::string>{"Memory(+Z|k=3)"});
+  EXPECT_EQ(Circuit::GetLogicalQubitAndGateCount("Memory(+Z|k=12)"), (std::pair<std::size_t, std::size_t>{12, 0}));
+  EXPECT_NE(
+      Circuit::ConstructCircuitIdentifier("Memory(+Z|k=2)", true),
+      Circuit::ConstructCircuitIdentifier("Memory(+Z)", true));
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Several qubits share one prepared state and use the fidelity readout; one qubit keeps its observable.
+////////////////////////////////////////////////////////////
+TEST_F(CircuitTest, MemoryQubitCountCircuit) {
+  const auto Build = [](const std::string& config) {
+    return Circuit(
+        config,
+        "Depolarizing",
+        std::make_tuple(0.001, 0.1, 10),
+        DEFAULT_PHYSICAL_METRIC,
+        "None",
+        std::vector<std::string>{NATIVE_DECODER_IDENTIFIER},
+        "StabilizerState",
+        false);
+  };
+
+  const Circuit multiple = Build("Memory(-X|k=3)");
+  EXPECT_EQ(multiple().encoding().GetLogicalQubitCount(), 3U);
+  const auto& configurations = multiple().encoding().GetCircuitConfigurations();
+  ASSERT_EQ(configurations.size(), 1U);
+  const PauliEigenstate expected = {{{0, 0}, {'X', false}}, {{1, 0}, {'X', false}}, {{2, 0}, {'X', false}}};
+  EXPECT_EQ(configurations.begin()->first, expected);
+  ASSERT_EQ(configurations.begin()->second.size(), 1U);
+  EXPECT_FALSE(configurations.begin()->second.front().first.first);
+  EXPECT_TRUE(configurations.begin()->second.front().first.second.empty());
+
+  const Circuit single = Build("Memory(-X)");
+  EXPECT_EQ(single().encoding().GetLogicalQubitCount(), 1U);
+  const PauliOperator observable = {true, {{{0, 0}, 'X'}}};
+  EXPECT_EQ(single().encoding().GetCircuitConfigurations().begin()->second.front().first, observable);
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Single states and pairs are their own component; WRST expands to 6 single states and 30 pairs, AVG to the
 ///        6 single states.
 ////////////////////////////////////////////////////////////

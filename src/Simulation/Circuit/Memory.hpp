@@ -36,9 +36,13 @@ inline const std::string MEMORY_AVG = "AVG";
 
 ////////////////////////////////////////////////////////////
 /// @class Memory
-/// @brief One-qubit memory circuit that prepares a Pauli eigenstate, idles, and measures a Pauli observable.
+/// @brief Memory circuit that prepares logical Pauli eigenstates, idles, and either measures a Pauli observable or reads them back.
 ///
-/// Composite arguments WRST (worst case) and AVG (average) expand into the components that AggregateData combines.
+/// One logical qubit is read out through a Pauli observable. With `k=N` (N > 1), all N logical qubits {i, 0} are
+/// prepared in the same eigenstate and the result is their joint fidelity: a trial succeeds only if every qubit
+/// matches its prepared state.
+///
+/// Composite arguments WRST (worst case) and AVG (average) expand into the components that AggregateData combines. They are only valid for `k=1`.
 ////////////////////////////////////////////////////////////
 class Memory : public CircuitBase {
   public:
@@ -79,11 +83,13 @@ class Memory : public CircuitBase {
     /// Preserves the exact composite tokens WRST and AVG. Other arguments specify
     /// rho or rho|phi using Pauli axes (case-insensitive) and optional signs, defaulting
     /// to positive. An omitted projection uses rho; equal states collapse to one token.
+    /// A trailing `k=N` field sets the number of logical qubits; it is omitted from the canonical form when N is 1.
     ///
     /// @param circuitArgs The string inside Memory(...), expected to be a state preparation and
     ///        measurement specification.
-    /// @return A normalized canonical string, e.g., "+X|-Z".
-    /// @throws std::invalid_argument If the argument is malformed or names an invalid Pauli eigenstate.
+    /// @return A normalized canonical string, e.g., "+X|-Z" or "+Z|k=12".
+    /// @throws std::invalid_argument If the argument is malformed or names an invalid Pauli eigenstate, a `k=N` field
+    ///         accompanies WRST or AVG, or N > 1 is combined with a projection that differs from rho.
     ////////////////////////////////////////////////////////////
     static std::string NormalizeArgumentFormat(const std::string& circuitArgs);
 
@@ -101,10 +107,10 @@ class Memory : public CircuitBase {
     static std::vector<std::string> GetComponentCircuitConfigurations(const std::string& circuitArgs);
 
     ////////////////////////////////////////////////////////////
-    /// @brief Returns metadata for the one-qubit identity memory body.
+    /// @brief Returns metadata for the identity memory body.
     ///
     /// @param circuitArgs Memory arguments, validated using the normal identifier rules.
-    /// @return `{1, 0}`: one logical qubit and no nonidentity body gates.
+    /// @return `{k, 0}`: k logical qubits and no nonidentity body gates.
     ////////////////////////////////////////////////////////////
     static std::pair<std::size_t, std::size_t> GetLogicalQubitAndGateCount(const std::string& circuitArgs);
 

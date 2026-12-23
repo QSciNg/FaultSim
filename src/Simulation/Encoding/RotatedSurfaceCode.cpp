@@ -4226,7 +4226,12 @@ const std::vector<FaultEvent>& RotatedSurfaceCode::GetFaultOutcomes(
     return ErrorCorrectionCodeBase::GetFaultOutcomes(noise, circuitIdentifier, mode);
   }
 
-  if (!noisyInitalization && !noisyObservables && BuildDecodingCircuitCacheKey(circuitIdentifier) == "Memory") {
+  // A small check to ensure that the fidelity readout is not being used
+  // A fidelity readout measures each logical qubit in its prepared axis, which randomizes the other probe's axis. Its
+  // own context already supplies the only logical-frame component that readout needs.
+  const bool fidelityReadout = std::get<1>(contexts.front()).second.empty();
+  if (!noisyInitalization && !noisyObservables && !fidelityReadout &&
+      BuildDecodingCircuitCacheKey(circuitIdentifier) == "Memory") {
     // Ideal memory readout supplies one physical syndrome trajectory but two independent logical
     // probes. The primary context provides detector effects; +X/X and the default +Z/Z context
     // determine the Z and X logical-frame components conditional on the full detector pattern.

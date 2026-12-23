@@ -25,6 +25,7 @@
 #include <scip/cons_nonlinear.h>
 #include <scip/scip.h>
 #include <scip/scipdefplugins.h>
+#include <string_view>
 
 ////////////////////////////////////////////////////////////
 /// @brief Number of single-qubit Pauli eigenstates used by Memory composites.
@@ -78,6 +79,87 @@ static constexpr double MEMORY_UNCERTAINTY_ROUNDOFF_TOLERANCE = 1e-10;
 ////////////////////////////////////////////////////////////
 static constexpr double MEMORY_REFERENCE_SPREAD_SCALE_FLOOR = 1e-12;
 
+////////////////////////////////////////////////////////////
+/// @brief Prefix of the optional logical-qubit-count field in Memory arguments.
+////////////////////////////////////////////////////////////
+static constexpr std::string_view MEMORY_QUBIT_COUNT_PREFIX = "k=";
+
+////////////////////////////////////////////////////////////
+/// @brief Largest logical qubit count whose indices fit in one QubitCoordinates component.
+////////////////////////////////////////////////////////////
+static constexpr std::size_t MEMORY_MAX_QUBIT_COUNT =
+    std::size_t{std::numeric_limits<QubitCoordinates::value_type>::max()} + 1;
+
+////////////////////////////////////////////////////////////
+/// @brief Separates the optional trailing `k=N` field from the state part of Memory arguments.
+///
+/// @param circuitArgs Argument string inside `Memory(...)`.
+/// @return {state part, logical qubit count}; the count is 1 when the field is absent.
+/// @throws std::invalid_argument If N is not an integer from 1 to MEMORY_MAX_QUBIT_COUNT, or the field accompanies
+///         WRST or AVG.
+////////////////////////////////////////////////////////////
+static std::pair<std::string, std::size_t> SplitQubitCount(const std::string& circuitArgs) {
+  const std::size_t delimiter = circuitArgs.rfind('|');
+  if (delimiter == std::string::npos) {
+    return {circuitArgs, 1};
+  }
+  const std::string field = std::get<0>(SplitStringFirstDelimiter(circuitArgs.substr(delimiter + 1), '|'));
+  if (!field.starts_with(MEMORY_QUBIT_COUNT_PREFIX)) {
+    return {circuitArgs, 1};
+  }
+
+  const std::size_t qubitCount =
+      ParsePositiveSize(field.substr(MEMORY_QUBIT_COUNT_PREFIX.size()), "Memory logical qubit count k");
+  if (qubitCount > MEMORY_MAX_QUBIT_COUNT) {
+    throw std::invalid_argument(
+        "Memory: logical qubit count k exceeds " + std::to_string(MEMORY_MAX_QUBIT_COUNT) + " in '" + circuitArgs +
+        "'");
+  }
+  const std::string states = circuitArgs.substr(0, delimiter);
+  const std::string mode = std::get<0>(SplitStringFirstDelimiter(states, '|'));
+  if (mode == MEMORY_WRST || mode == MEMORY_AVG) {
+    throw std::invalid_argument(
+        "Memory: " + mode + " is defined for one logical qubit and takes no k field; list the states instead, e.g. " +
+        "Memory(+Z|k=" + std::to_string(qubitCount) + "), Memory(+X|k=" + std::to_string(qubitCount) + ")");
+  }
+  return {states, qubitCount};
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Builds the logical qubit coordinates of a Memory circuit.
+///
+/// @param qubitCount Number of logical qubits, at most MEMORY_MAX_QUBIT_COUNT.
+/// @return Coordinates {i, 0} for i in [0, qubitCount).
+////////////////////////////////////////////////////////////
+static std::vector<QubitCoordinates> BuildMemoryQubits(const std::size_t qubitCount) {
+  std::vector<QubitCoordinates> logicalQubits;
+  logicalQubits.reserve(qubitCount);
+  for (std::size_t index = 0; index < qubitCount; ++index) {
+    logicalQubits.push_back({static_cast<QubitCoordinates::value_type>(index), 0});
+  }
+  return logicalQubits;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Checks whether a logical operation is noisy on any of the given qubits.
+///
+/// @param noise Noise model for localization queries.
+/// @param cycle Logical cycle index of the operation.
+/// @param operation Single-qubit operation name.
+/// @param logicalQubits Qubits the operation acts on.
+/// @return True if at least one qubit's operation is noisy.
+////////////////////////////////////////////////////////////
+static bool IsNoisyOnAnyQubit(
+    Noise& noise,
+    const std::size_t cycle,
+    const std::string& operation,
+    const std::vector<QubitCoordinates>& logicalQubits) {
+  return std::any_of(logicalQubits.begin(), logicalQubits.end(), [&](const QubitCoordinates& logicalQubit) {
+    const CircuitLocation location = {cycle, operation, {logicalQubit}};
+    return noise.localization().IsNoisyOperation(location, "Logical");
+  });
+}
+
 Memory::Memory(
     const std::string& circuitIdentifier,
     const std::string& noiseScheme,
@@ -112,42 +194,48 @@ Memory::Memory(
   for (const auto& componentCircuitConfig : componentCircuitConfigs) {
     auto [_, componentMemoryArgs] = ParseParameterizedIdentifier(componentCircuitConfig);
 
-    auto [inputState, projectionState] = SplitStringFirstDelimiter(componentMemoryArgs, '|');
+    const auto [states, qubitCount] = SplitQubitCount(componentMemoryArgs);
+    auto [inputState, projectionState] = SplitStringFirstDelimiter(states, '|');
     if (projectionState.empty()) {
       projectionState = inputState;
     }
-    const QubitCoordinates logicalQubit = {0, 0};
+    const std::vector<QubitCoordinates> logicalQubits = BuildMemoryQubits(qubitCount);
     PauliEigenstate initializationState;
     if (inputState != "+Z") {
       const char axis = inputState[1];
       const bool positiveSign = (inputState[0] == '+');
-      initializationState[logicalQubit] = {axis, positiveSign};
+      for (const QubitCoordinates& logicalQubit : logicalQubits) {
+        initializationState[logicalQubit] = {axis, positiveSign};
+      }
     }
+
+    // If qubit count is more than 1, use an empty observable in order to do a fidelity calculation instead of calculating joint parity
+    // A Pauli observable on several qubits measures only their joint parity, which an even number of logical flips
+    // preserves. An empty observable instead requests the fidelity with the prepared state: every qubit must match.
     PauliOperator observableOp{false, {}};
-    observableOp.first = (projectionState[0] == '-');
-    observableOp.second[logicalQubit] = projectionState[1];
+    if (qubitCount == 1) {
+      observableOp.first = (projectionState[0] == '-');
+      observableOp.second[logicalQubits.front()] = projectionState[1];
+    }
     initalStateObservableConfigs[initializationState].emplace_back(observableOp, componentCircuitConfig);
 
     CircuitLayout circuitLayout(1);
-    circuitLayout[0]["I"].push_back(logicalQubit);
+    circuitLayout[0]["I"] = logicalQubits;
 
     const auto& initializationOperation = INITIALIZATION_OPERATIONS.at(inputState);
     const auto& observableOperation = OBSERVABLE_OPERATIONS.at(projectionState);
-    CircuitLocation initialLocation = {0, initializationOperation, {logicalQubit}};
-    CircuitLocation measurementLocation = {2, observableOperation, {logicalQubit}};
-    if (noise.localization().IsNoisyOperation(initialLocation, "Logical")) {
+    if (IsNoisyOnAnyQubit(noise, 0, initializationOperation, logicalQubits)) {
       anyNoisyInitializations = true;
 
       InstructionCycle initializationCycle;
-      initializationCycle[initializationOperation].insert(
-          initializationCycle[initializationOperation].end(), logicalQubit);
+      initializationCycle[initializationOperation] = logicalQubits;
       circuitLayout.insert(circuitLayout.begin(), std::move(initializationCycle));
     }
-    if (noise.localization().IsNoisyOperation(measurementLocation, "Logical")) {
+    if (IsNoisyOnAnyQubit(noise, 2, observableOperation, logicalQubits)) {
       anyNoisyObservables = true;
 
       InstructionCycle measurementCycle;
-      measurementCycle[observableOperation].insert(measurementCycle[observableOperation].end(), logicalQubit);
+      measurementCycle[observableOperation] = logicalQubits;
       circuitLayout.push_back(std::move(measurementCycle));
     }
 
@@ -197,7 +285,8 @@ std::string Memory::NormalizeArgumentFormat(const std::string& circuitArgs) {
     return std::string(1, sign) + axis;
   };
 
-  auto [initalState, projectionState] = SplitStringFirstDelimiter(circuitArgs, '|');
+  const auto [states, qubitCount] = SplitQubitCount(circuitArgs);
+  auto [initalState, projectionState] = SplitStringFirstDelimiter(states, '|');
   if (projectionState.empty()) {
     projectionState = initalState;
   }
@@ -205,6 +294,14 @@ std::string Memory::NormalizeArgumentFormat(const std::string& circuitArgs) {
   initalState = Normalize(initalState);
   projectionState = Normalize(projectionState);
 
+  if (qubitCount > 1) {
+    if (initalState != projectionState) {
+      throw std::invalid_argument(
+          "Memory::NormalizeArgumentFormat - A separate projection state requires one logical qubit: '" + circuitArgs +
+          "'");
+    }
+    return initalState + "|" + std::string(MEMORY_QUBIT_COUNT_PREFIX) + std::to_string(qubitCount);
+  }
   if (initalState == projectionState) {
     return initalState;
   }
@@ -236,28 +333,19 @@ std::vector<std::string> Memory::GetComponentCircuitConfigurations(const std::st
 }
 
 std::pair<std::size_t, std::size_t> Memory::GetLogicalQubitAndGateCount(const std::string& circuitArgs) {
-  (void)NormalizeArgumentFormat(circuitArgs);
-  return {1, 0};
+  return {SplitQubitCount(NormalizeArgumentFormat(circuitArgs)).second, 0};
 }
 
 bool Memory::HasSPAMErrors(const std::string& circuitArgs, Noise& noise) {
-  auto [inputState, projectionState] = SplitStringFirstDelimiter(circuitArgs, '|');
+  const auto [states, qubitCount] = SplitQubitCount(circuitArgs);
+  auto [inputState, projectionState] = SplitStringFirstDelimiter(states, '|');
   if (projectionState.empty()) {
     projectionState = inputState;
   }
 
-  const QubitCoordinates logicalQubit = {0, 0};
-  const auto& initializationOperation = INITIALIZATION_OPERATIONS.at(inputState);
-  const auto& observableOperation = OBSERVABLE_OPERATIONS.at(projectionState);
-  CircuitLocation initialLocation = {0, initializationOperation, {logicalQubit}};
-  CircuitLocation measurementLocation = {2, observableOperation, {logicalQubit}};
-  if (noise.localization().IsNoisyOperation(initialLocation, "Logical")) {
-    return true;
-  }
-  if (noise.localization().IsNoisyOperation(measurementLocation, "Logical")) {
-    return true;
-  }
-  return false;
+  const std::vector<QubitCoordinates> logicalQubits = BuildMemoryQubits(qubitCount);
+  return IsNoisyOnAnyQubit(noise, 0, INITIALIZATION_OPERATIONS.at(inputState), logicalQubits) ||
+      IsNoisyOnAnyQubit(noise, 2, OBSERVABLE_OPERATIONS.at(projectionState), logicalQubits);
 }
 
 bool Memory::ComponentsShareCircuitBody(const std::string& circuitArgs, Noise& noise) {
