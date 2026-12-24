@@ -1,0 +1,409 @@
+////////////////////////////////////////////////////////////
+/// @file BivariateBicycleCode.hpp
+/// @brief Check matrices and logical operators of bivariate bicycle codes.
+///
+/// Declares the parameters of a bivariate bicycle code, its presets and text form, its check matrices, and the search
+/// for a basis of logical operators that follows Bravyi et al. 2024 (arXiv:2308.07915). Circuits, decoding and noise
+/// are outside this file.
+///
+/// Conventions: x = S_l (tensor) I_m and y = I_l (tensor) S_m, where row i of the cyclic shift S has its one at column
+/// i + 1. A polynomial is a binary vector of length l m holding the coefficient of x^i y^j at index i m + j. Its matrix
+/// has the polynomial as first row, so a polynomial stored as a row vector is multiplied from the right.
+///
+/// Author: Lim Hua En with the aid of Claude
+/// Tabsize: 2 spaces
+////////////////////////////////////////////////////////////
+
+#ifndef BIVARIATE_BICYCLE_CODE_HPP
+#define BIVARIATE_BICYCLE_CODE_HPP
+
+#include <Simulation/Utility/Mod2.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+////////////////////////////////////////////////////////////
+/// @brief Largest l m accepted; the 4 l m data and check qubits then have indices that fit in 16 bits.
+////////////////////////////////////////////////////////////
+inline constexpr std::size_t BIVARIATE_BICYCLE_MAX_BLOCK_SIZE = 16384;
+
+////////////////////////////////////////////////////////////
+/// @brief Number of random orders PairBivariateBicycleOperatorsGreedily() tries before it gives up.
+////////////////////////////////////////////////////////////
+inline constexpr std::size_t BIVARIATE_BICYCLE_PAIRING_ATTEMPTS = 500;
+
+////////////////////////////////////////////////////////////
+/// @brief Seed of the greedy pairing search.
+///
+/// The seed is fixed because fault data stored on disk refers to logical qubits by index: the same code must always
+/// get the same logical operators.
+////////////////////////////////////////////////////////////
+inline constexpr std::uint64_t BIVARIATE_BICYCLE_PAIRING_SEED = 1;
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleTerm
+/// @brief Describes a monomial x^i y^j as specified in Bravyi et al. 2024.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleTerm {
+    ////////////////////////////////////////////////////////////
+    /// @brief Exponent i of x.
+    ////////////////////////////////////////////////////////////
+    std::size_t xExponent = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Exponent j of y.
+    ////////////////////////////////////////////////////////////
+    std::size_t yExponent = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Compares both exponents.
+    ///
+    /// @param other Term to compare with.
+    /// @return True when the terms are equal.
+    ////////////////////////////////////////////////////////////
+    bool operator==(const BivariateBicycleTerm& other) const = default;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleParameters
+/// @brief Definition of a bivariate bicycle code.
+///
+/// The order of the terms in the polynomials A and B is significant. It does not affect the check matrices, but the
+/// position of a term is the label by which a syndrome schedule refers to it, so two different orders describe
+/// two different syndrome extraction circuits.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleParameters {
+    ////////////////////////////////////////////////////////////
+    /// @brief Order l of x.
+    ////////////////////////////////////////////////////////////
+    std::size_t l = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Order m of y.
+    ////////////////////////////////////////////////////////////
+    std::size_t m = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Terms A1, A2, A3 of the polynomial A.
+    ////////////////////////////////////////////////////////////
+    std::array<BivariateBicycleTerm, 3> aTerms;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Terms B1, B2, B3 of the polynomial B.
+    ////////////////////////////////////////////////////////////
+    std::array<BivariateBicycleTerm, 3> bTerms;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Code distance as stated by the preset or the user; it is not verified.
+    ////////////////////////////////////////////////////////////
+    std::size_t distance = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Compares every field, including the order of the terms.
+    ///
+    /// @param other Parameters to compare with.
+    /// @return True when the parameters are equal.
+    ////////////////////////////////////////////////////////////
+    bool operator==(const BivariateBicycleParameters& other) const = default;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleCheckMatrices
+/// @brief Check matrices of a code and the data-qubit neighbors of each check.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleCheckMatrices {
+    ////////////////////////////////////////////////////////////
+    /// @brief Parity check matrix H_X = [A | B], of size l m x 2 l m, containing X checks.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix hx;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Parity check matrix H_Z [B^T | A^T], of size l m x 2 l m, containing Z checks.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix hz;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Column of the one in each row of the matrix of every term of A.
+    ////////////////////////////////////////////////////////////
+    std::array<std::vector<std::size_t>, 3> aNeighbors;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Column of the one in each row of the matrix of every term of B.
+    ////////////////////////////////////////////////////////////
+    std::array<std::vector<std::size_t>, 3> bNeighbors;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Number k of logical qubits.
+    ////////////////////////////////////////////////////////////
+    std::size_t logicalQubitCount = 0;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleLogicalPolynomials
+/// @brief Polynomials f, g, h with B f = 0 and g B + h A = 0 that generate the logical operators.
+///
+/// The polynomials f, g and h are specified in row-vector form, with a 1 at a given index representing
+/// a monomial in the polynomial with a value given by the index.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleLogicalPolynomials {
+    ////////////////////////////////////////////////////////////
+    /// @brief Polynomial f.
+    ////////////////////////////////////////////////////////////
+    Mod2Vector f;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Polynomial g.
+    ////////////////////////////////////////////////////////////
+    Mod2Vector g;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Polynomial h.
+    ////////////////////////////////////////////////////////////
+    Mod2Vector h;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleOperatorFamilies
+/// @brief The four families of l m logical operators each, one operator per row.
+///
+/// With F, G, H, the matrices of f, g, h, both products xUnprimed * zUnprimed^T and xPrimed * zPrimed^T equal F H.
+/// The operators of an unprimed and a primed family commute as shown in Bravyi et al. 2024.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleOperatorFamilies {
+    ////////////////////////////////////////////////////////////
+    /// @brief X operators X = [F | 0].
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix xUnprimed;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief X operators X' = [G | H].
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix xPrimed;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Z operators Z = [H^T | G^T].
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix zUnprimed;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Z operators Z' = [0 | F^T].
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix zPrimed;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Matrix F H; entry (i, j) is one when X operator i and Z operator j of a matching family anticommute.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix commutation;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicyclePairing
+/// @brief Choice of k/2 X operators and k/2 dual Z operators, used for both the unprimed and the primed families.
+////////////////////////////////////////////////////////////
+struct BivariateBicyclePairing {
+    ////////////////////////////////////////////////////////////
+    /// @brief Row of each chosen X operator in its family.
+    ////////////////////////////////////////////////////////////
+    std::vector<std::size_t> xRows;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Rows of the Z operators that are combined.
+    ////////////////////////////////////////////////////////////
+    std::vector<std::size_t> zRows;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Square matrix whose row i selects the entries of zRows summed into Z operator i.
+    ///
+    /// After assembling the logicalX matrix from xRows, to find logicalZ, first find logicalZ' from zRows, then
+    /// calculate logicalZ = zCombination * logicalZ'.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix zCombination;
+};
+
+////////////////////////////////////////////////////////////
+/// @struct BivariateBicycleLogicalBasis
+/// @brief Logical operators of a code; row i of both matrices belongs to logical qubit i.
+////////////////////////////////////////////////////////////
+struct BivariateBicycleLogicalBasis {
+    ////////////////////////////////////////////////////////////
+    /// @brief Support of each logical X operator, of size k x 2 l m.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix logicalX;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Support of each logical Z operator, of size k x 2 l m.
+    ////////////////////////////////////////////////////////////
+    Mod2Matrix logicalZ;
+};
+
+////////////////////////////////////////////////////////////
+/// @brief Reads code parameters from text.
+///
+/// The text is either the number of data qubits of a preset (72, 90, 108, 144 or 288) or `l|m|A|B|d`. A and B are sums
+/// of three terms, each `1`, `x<i>`, `y<j>` or `x<i>y<j>`, where an omitted exponent is one: `12|6|x3+y+y2|y3+x+x2|12`.
+/// Exponents are reduced modulo l and m, and terms keep their order. Whitespace is ignored.
+///
+/// @param text Text to read.
+/// @return Parameters of the code.
+/// @throws std::invalid_argument If the text is malformed or ValidateBivariateBicycleParameters() rejects the result.
+/// @throws std::overflow_error If l m exceeds BIVARIATE_BICYCLE_MAX_BLOCK_SIZE.
+////////////////////////////////////////////////////////////
+BivariateBicycleParameters ParseBivariateBicycleParameters(const std::string& text);
+
+////////////////////////////////////////////////////////////
+/// @brief Writes code parameters in canonical form, which ParseBivariateBicycleParameters() reads back.
+///
+/// @param parameters Parameters with reduced exponents.
+/// @return Number of data qubits when the parameters equal a preset, including the order of the terms; otherwise
+/// `l|m|A|B|d` with explicit exponents.
+////////////////////////////////////////////////////////////
+std::string FormatBivariateBicycleParameters(const BivariateBicycleParameters& parameters);
+
+////////////////////////////////////////////////////////////
+/// @brief Verifies that the given parameters in BivariateBicycleParameters are valid and describe a valid BB code.
+///
+/// @param parameters Parameters to check.
+/// @throws std::invalid_argument If l, m or the distance is zero, an exponent is not reduced, or a polynomial repeats a
+/// term.
+/// @throws std::overflow_error If l m exceeds BIVARIATE_BICYCLE_MAX_BLOCK_SIZE.
+////////////////////////////////////////////////////////////
+void ValidateBivariateBicycleParameters(const BivariateBicycleParameters& parameters);
+
+////////////////////////////////////////////////////////////
+/// @brief Builds the l m x l m matrix of a polynomial, specified by a column vector.
+///
+/// Polynomials are specified in column-vector form, with a 1 at a given index representing
+/// a monomial in the polynomial with a value given by the index.
+/// Matrices are found by assembling the matrix row by row with the monomial form instead of the 
+/// direct x = S_l otimes I_m and y = I_l otimes S_m form described in Bravyi et al. 2024.
+///
+/// @param polynomial Coefficients, of length l m.
+/// @param l Order of x.
+/// @param m Order of y.
+/// @return Matrix whose row for x^a y^b holds the polynomial multiplied by x^a y^b.
+/// @throws std::invalid_argument If the length of @p polynomial is not l m.
+////////////////////////////////////////////////////////////
+Mod2Matrix BuildBivariateBicyclePolynomialMatrix(const Mod2Vector& polynomial, std::size_t l, std::size_t m);
+
+////////////////////////////////////////////////////////////
+/// @brief Builds the check matrices and determines the number of logical qubits.
+///
+/// @param parameters Code parameters.
+/// @return Check matrices, neighbor tables and k = 2 l m - rank(Hx) - rank(Hz).
+/// @throws std::invalid_argument If the parameters are invalid or the code has no logical qubit.
+/// @throws std::overflow_error If l m exceeds BIVARIATE_BICYCLE_MAX_BLOCK_SIZE.
+/// @throws std::runtime_error If the X and Z checks do not commute.
+////////////////////////////////////////////////////////////
+BivariateBicycleCheckMatrices BuildBivariateBicycleCheckMatrices(const BivariateBicycleParameters& parameters);
+
+////////////////////////////////////////////////////////////
+/// @brief Finds low-weight polynomials f, g, h whose operators reach every logical qubit.
+///
+/// Row vectors f with f B = 0 and (g, h) with g B + h A = 0 form the kernels of B^T and [B^T | A^T]. The basis vectors
+/// of both kernels are tried in order of weight, and the first combination with rank(F H) = k/2 (i.e. the first
+/// combination that spans k/2 logical qubits) is returned. Sums of basis vectors are not tried, so success is not
+/// guaranteed for every code.
+///
+/// @param parameters Code parameters.
+/// @param checks Check matrices of the same code.
+/// @return Polynomials f, g and h.
+/// @throws std::runtime_error If no combination reaches every logical qubit.
+////////////////////////////////////////////////////////////
+BivariateBicycleLogicalPolynomials FindBivariateBicycleLogicalPolynomials(
+    const BivariateBicycleParameters& parameters,
+    const BivariateBicycleCheckMatrices& checks);
+
+////////////////////////////////////////////////////////////
+/// @brief Builds the operator families generated by f, g and h.
+///
+/// More details about the construction of the operator families is available in @ref BivariateBicycleOperatorFamilies.
+///
+/// @param polynomials Polynomials f, g and h, each of length l m.
+/// @param l Order of x.
+/// @param m Order of y.
+/// @return Operator families and their commutation matrix.
+/// @throws std::invalid_argument If a polynomial does not have length l m.
+////////////////////////////////////////////////////////////
+BivariateBicycleOperatorFamilies BuildBivariateBicycleOperatorFamilies(
+    const BivariateBicycleLogicalPolynomials& polynomials,
+    std::size_t l,
+    std::size_t m);
+
+////////////////////////////////////////////////////////////
+/// @brief Finds valid X and Z logical operators given a commutation matrix between operator families LX and LZ.
+///
+/// Searches for X and Z operators that directly form an identity commutation submatrix, so that no operators
+/// need to be combined.
+/// Visits the X operators in random order and attempts to select @p pairCount pairs of X and Z operators that keep
+/// the chosen block of @p commutation equal to the identity. If the search fails, it starts again in another random
+/// order until either BIVARIATE_BICYCLE_PAIRING_ATTEMPTS have been made or @p pairCount pairs have been found.
+///
+/// The random numbers are seeded by BIVARIATE_BICYCLE_PAIRING_SEED, so results are consistent across platforms.
+///
+/// @param commutation Commutation matrix of the families.
+/// @param pairCount Number of pairs to find.
+/// @param attempts Number of orders to try.
+/// @return Pairing whose zCombination is the identity, or no value when every attempt fails.
+////////////////////////////////////////////////////////////
+std::optional<BivariateBicyclePairing> PairBivariateBicycleOperatorsGreedily(
+    const Mod2Matrix& commutation,
+    std::size_t pairCount,
+    std::size_t attempts = BIVARIATE_BICYCLE_PAIRING_ATTEMPTS);
+
+////////////////////////////////////////////////////////////
+/// @brief Pairs X operators with sums of Z operators by inverting a block of the commutation matrix.
+///
+/// Chooses independent rows of @p commutation and independent columns within those rows. The chosen block W is
+/// invertible, and combining the Z operators with (W^-1)^T makes them dual to the X operators. The sums usually have a
+/// higher weight than the operators found by @ref PairBivariateBicycleOperatorsGreedily.
+///
+/// @param commutation Commutation matrix of the families.
+/// @param pairCount Number of pairs, at most the rank of @p commutation.
+/// @return Pairing with @p pairCount operators of each type.
+/// @throws std::invalid_argument If the rank of @p commutation is below @p pairCount.
+////////////////////////////////////////////////////////////
+BivariateBicyclePairing PairBivariateBicycleOperatorsByInversion(const Mod2Matrix& commutation, std::size_t pairCount);
+
+////////////////////////////////////////////////////////////
+/// @brief Collects the paired operators into one basis.
+///
+/// @param families Operator families.
+/// @param pairing Operators to take from the families.
+/// @return Basis whose first half comes from the unprimed families and whose second half comes from the primed ones.
+////////////////////////////////////////////////////////////
+BivariateBicycleLogicalBasis AssembleBivariateBicycleLogicalBasis(
+    const BivariateBicycleOperatorFamilies& families,
+    const BivariateBicyclePairing& pairing);
+
+////////////////////////////////////////////////////////////
+/// @brief Checks that a basis describes the k logical qubits of a code.
+///
+/// @param checks Check matrices of the code.
+/// @param basis Basis to check.
+/// @throws std::runtime_error If a matrix does not have k rows and 2 l m columns, an operator anticommutes with a
+/// check, X operator i and Z operator j anticommute for i != j or commute for i = j, or an operator depends on the
+/// checks and the other operators of its type.
+////////////////////////////////////////////////////////////
+void ValidateBivariateBicycleLogicalBasis(
+    const BivariateBicycleCheckMatrices& checks,
+    const BivariateBicycleLogicalBasis& basis);
+
+////////////////////////////////////////////////////////////
+/// @brief Finds a validated basis of logical operators.
+///
+/// Uses the greedy pairing and falls back to the pairing by inversion.
+///
+/// @param parameters Code parameters.
+/// @param checks Check matrices of the same code.
+/// @return Basis accepted by ValidateBivariateBicycleLogicalBasis().
+/// @throws std::runtime_error If no polynomials f, g, h reach every logical qubit or the basis is invalid.
+////////////////////////////////////////////////////////////
+BivariateBicycleLogicalBasis BuildBivariateBicycleLogicalBasis(
+    const BivariateBicycleParameters& parameters,
+    const BivariateBicycleCheckMatrices& checks);
+
+#endif  // BIVARIATE_BICYCLE_CODE_HPP
