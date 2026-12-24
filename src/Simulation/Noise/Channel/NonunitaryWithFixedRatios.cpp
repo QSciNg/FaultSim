@@ -441,7 +441,7 @@ void NonunitaryWithFixedRatios::GenerateRandomNonidentityRatios() {
       nonidentityRatios.clear();
       infidelityPerStrengthByQubitCount.clear();
       std::vector<std::string> availableKeys = sortedKeys;
-      ChannelBaseShuffleLabels(availableKeys, engine);
+      ShuffleInPlace(availableKeys, engine);
 
       const std::size_t negativeCount = 1 + DrawIndex(engine, numNonidentityTerms - 1);
       const std::size_t positiveCount = numNonidentityTerms - negativeCount;

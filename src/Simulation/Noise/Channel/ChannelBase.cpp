@@ -339,12 +339,6 @@ std::vector<double> ChannelBaseDrawSimplexWeights(std::size_t count, std::mt1993
   return weights;
 }
 
-void ChannelBaseShuffleLabels(std::vector<std::string>& labels, std::mt19937_64& engine) {
-  for (std::size_t remaining = labels.size(); remaining > 1; --remaining) {
-    std::swap(labels[remaining - 1], labels[DrawIndex(engine, remaining)]);
-  }
-}
-
 ////////////////////////////////////////////////////////////
 /// @brief Serializes Kraus, Pauli-transfer-matrix (PTM), distribution-map, and resolved-strength cache writes
 ///        within the process.

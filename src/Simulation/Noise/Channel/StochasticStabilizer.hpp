@@ -175,7 +175,7 @@ class StochasticStabilizer : public ChannelBase {
     ////////////////////////////////////////////////////////////
     /// @brief Generates distinct labels and strictly positive simplex weights from the base identifier.
     ///
-    /// Shuffles the sorted nonidentity labels with ChannelBaseShuffleLabels(), takes the first @f$n@f$, and draws
+    /// Shuffles the sorted nonidentity labels with ShuffleInPlace(), takes the first @f$n@f$, and draws
     /// their weights with ChannelBaseDrawSimplexWeights(). All draws come from DeriveSeed() of GetBaseIdentifier().
     ///
     /// @throws std::runtime_error If more channels are requested than are registered.

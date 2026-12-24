@@ -642,6 +642,34 @@ TEST_F(UtilityTest, PortableDrawsMatchTheReferenceExactly) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief ShuffleInPlace gives the permutations and engine state of the Python reference port for any element type,
+///        and leaves the engine alone when there is nothing to shuffle.
+////////////////////////////////////////////////////////////
+TEST_F(UtilityTest, ShuffleInPlaceMatchesTheReferenceExactly) {
+  std::vector<std::size_t> indices(10);
+  std::iota(indices.begin(), indices.end(), std::size_t{0});
+  std::mt19937_64 indexEngine(DeriveSeed("Random(Uniform|5|32|1|17)"));
+  ShuffleInPlace(indices, indexEngine);
+  EXPECT_EQ(indices, (std::vector<std::size_t>{7, 2, 9, 8, 0, 6, 1, 3, 4, 5}));
+  EXPECT_EQ(indexEngine(), 7334092475596124749ULL);
+
+  std::vector<std::string> labels = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+  std::mt19937_64 labelEngine(DeriveSeed("Nonunitary(2|0)"));
+  ShuffleInPlace(labels, labelEngine);
+  EXPECT_EQ(labels, (std::vector<std::string>{"1", "4", "3", "2", "5", "7", "8", "0", "9", "6"}));
+  EXPECT_EQ(labelEngine(), 5500534891191619307ULL);
+
+  std::mt19937_64 unusedEngine(1);
+  std::vector<std::string> empty;
+  std::vector<std::string> single = {"X"};
+  ShuffleInPlace(empty, unusedEngine);
+  ShuffleInPlace(single, unusedEngine);
+  EXPECT_TRUE(empty.empty());
+  EXPECT_EQ(single, std::vector<std::string>{"X"});
+  EXPECT_EQ(unusedEngine, std::mt19937_64(1));
+}
+
+////////////////////////////////////////////////////////////
 /// @brief PortableLog reproduces the Python reference bit for bit, stays within two units in the last place of
 ///        std::log across normal and subnormal arguments, and rejects nonpositive or nonfinite arguments.
 ////////////////////////////////////////////////////////////

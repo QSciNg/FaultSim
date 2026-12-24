@@ -198,7 +198,7 @@ class NonunitaryWithFixedRatios : public ChannelBase {
     /// @brief Generates random non-identity ratios and validates the channel.
     ///
     /// Draws, from DeriveSeed() of GetBaseIdentifier(), `numNonidentityTerms` distinct single-qubit stabilizer labels
-    /// by shuffling the sorted labels with ChannelBaseShuffleLabels(), the number of negative terms with DrawIndex(),
+    /// by shuffling the sorted labels with ShuffleInPlace(), the number of negative terms with DrawIndex(),
     /// a log-uniform total negativity between MINIMUM_TOTAL_NEGATIVITY and MAXIMUM_TOTAL_NEGATIVITY, and the
     /// negative and positive weights with ChannelBaseDrawSimplexWeights(), giving signed weights `a_i`, plus the
     /// correlated two-qubit labels of the unweighted channel. On a nine-point infidelity grid from 1e-9 to 0.1 it

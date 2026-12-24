@@ -328,10 +328,7 @@ CircuitLayout Random::GenerateRandomUniformCliffordCircuit(
 
     std::vector<std::uint64_t> qubitOrder(numQubits);
     std::iota(qubitOrder.begin(), qubitOrder.end(), std::uint64_t{0});
-    // Fisher-Yates shuffle with portable draws; std::shuffle's algorithm differs between standard libraries.
-    for (std::size_t position = qubitOrder.size() - 1; position > 0; --position) {
-      std::swap(qubitOrder[position], qubitOrder[DrawIndex(engine, position + 1)]);
-    }
+    ShuffleInPlace(qubitOrder, engine);
     for (const std::uint64_t q : qubitOrder) {
       if (occupied[q]) {
         continue;

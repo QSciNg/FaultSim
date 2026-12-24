@@ -1527,18 +1527,6 @@ inline constexpr std::string_view CHANNEL_TWO_QUBIT_IDENTITY_SUFFIX = "|TwoQubit
 std::vector<double> ChannelBaseDrawSimplexWeights(std::size_t count, std::mt19937_64& engine);
 
 ////////////////////////////////////////////////////////////
-/// @brief Shuffles labels reproducibly with the Fisher-Yates method.
-///
-/// Swaps each position, from the last down to the second, with a position drawn by DrawIndex() at or below it, so
-/// the same engine state and input order give the same permutation with every standard library. Callers sort the
-/// labels first when their order comes from an unordered container.
-///
-/// @param labels Labels to permute in place.
-/// @param engine Engine to draw from.
-////////////////////////////////////////////////////////////
-void ChannelBaseShuffleLabels(std::vector<std::string>& labels, std::mt19937_64& engine);
-
-////////////////////////////////////////////////////////////
 /// @brief Finds the upper usable strength by bisection when Kraus generation throws.
 ///
 /// @tparam GenerateKrausOperators Callable accepting strength and returning Kraus operators.

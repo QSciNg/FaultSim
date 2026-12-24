@@ -142,7 +142,7 @@ void StochasticStabilizer::GenerateRandomStabilizerRatios() {
   }
 
   std::mt19937_64 engine(DeriveSeed(GetBaseIdentifier()));
-  ChannelBaseShuffleLabels(availableLabels, engine);
+  ShuffleInPlace(availableLabels, engine);
 
   const std::vector<double> weights = ChannelBaseDrawSimplexWeights(stabilizerCount, engine);
 

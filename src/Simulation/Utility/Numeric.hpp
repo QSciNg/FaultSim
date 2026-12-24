@@ -25,6 +25,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 ////////////////////////////////////////////////////////////
@@ -277,6 +278,24 @@ double DrawStandardNormal(std::mt19937_64& engine);
 /// @throws std::invalid_argument If @p count is zero.
 ////////////////////////////////////////////////////////////
 std::size_t DrawIndex(std::mt19937_64& engine, std::size_t count);
+
+////////////////////////////////////////////////////////////
+/// @brief Shuffles values uniformly in place with the Fisher-Yates method.
+///
+/// Swaps each position, from the last down to the second, with a position drawn by DrawIndex() at or below it. The
+/// same engine state and input order give the same permutation with every standard library, unlike std::shuffle.
+/// Callers sort the values first when their order comes from an unordered container.
+///
+/// @tparam Value Element type.
+/// @param values Values to permute.
+/// @param engine Engine to draw from; not advanced when there are fewer than two values.
+////////////////////////////////////////////////////////////
+template <typename Value>
+void ShuffleInPlace(std::vector<Value>& values, std::mt19937_64& engine) {
+  for (std::size_t remaining = values.size(); remaining > 1; --remaining) {
+    std::swap(values[remaining - 1], values[DrawIndex(engine, remaining)]);
+  }
+}
 
 ////////////////////////////////////////////////////////////
 /// @brief Converts an integral value after checking that it fits the target type.
