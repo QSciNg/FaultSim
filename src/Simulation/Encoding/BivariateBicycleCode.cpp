@@ -18,7 +18,6 @@
 #include <numeric>
 #include <random>
 #include <stdexcept>
-#include <utility>
 
 ////////////////////////////////////////////////////////////
 /// @brief Preset codes of Bravyi et al. 2024; the term order matches the order as given in Table 3.
@@ -322,11 +321,8 @@ std::optional<BivariateBicyclePairing> PairBivariateBicycleOperatorsGreedily(
   std::mt19937_64 engine(BIVARIATE_BICYCLE_PAIRING_SEED);
   std::vector<std::size_t> rowOrder(static_cast<std::size_t>(commutation.rows()));
   for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
-    // Fisher-Yates shuffle with portable draws; std::shuffle's algorithm differs between standard libraries.
     std::iota(rowOrder.begin(), rowOrder.end(), std::size_t{0});
-    for (std::size_t remaining = rowOrder.size(); remaining > 1; --remaining) {
-      std::swap(rowOrder[remaining - 1], rowOrder[DrawIndex(engine, remaining)]);
-    }
+    ShuffleInPlace(rowOrder, engine);
 
     BivariateBicyclePairing pairing;
     for (const std::size_t row : rowOrder) {
