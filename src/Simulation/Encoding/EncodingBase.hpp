@@ -295,9 +295,13 @@ class EncodingBase {
         std::optional<std::uint64_t> declaredLogicalQubitCount = std::nullopt);
 
     ////////////////////////////////////////////////////////////
-    /// @brief Sets up encoding-specific parameters before logical circuits are encoded.
+    /// @brief Sets up encoding-specific state before initial states and the logical circuit are encoded.
     ///
-    /// Implementations can derive cached state or internal parameters from the active noise model.
+    /// EncodeCircuits() calls this first, before any EncodeState() or EncodeCircuit() call. Implementations can
+    /// use Setup() to validate the logical circuit and its configurations, clear state from an earlier encoding, 
+    /// or derive parameters that the later steps need. The base implementation does nothing.
+    ///
+    /// @pre Initialize() has set @c logicalCircuit, @c logicalQubits and @c circuitConfigurations; this is not checked.
     ///
     /// @param noise The noise object that determines some structures of the encoding.
     ////////////////////////////////////////////////////////////
@@ -321,11 +325,14 @@ class EncodingBase {
         const std::string& simulatorIdentifier = "StabilizerState");
 
     ////////////////////////////////////////////////////////////
-    /// @brief Encodes all logical circuits into their encoded forms.
+    /// @brief Prepares the encoded initial states and encodes @c logicalCircuit.
     ///
     /// Calls Setup(), caches EncodeState() in canonical initialization order when preparation is ideal,
-    /// then calls EncodeCircuit(). Derived implementations populate the encoded circuit and width.
+    /// then calls EncodeCircuit() to encode @c logicalCircuit into @c encodedCircuit.
+    /// Derived implementations populate the encoded circuit and width.
     /// Canonical order preserves shared preparation metadata after independent replay reconstruction.
+    ///
+    /// @pre Initialize() has set @c logicalCircuit, @c logicalQubits and @c circuitConfigurations; this is not checked.
     ///
     /// @param noise The noise object that determines some structures of the encoded circuit.
     /// @param simulatorIdentifier Quantum simulator backend for ideal-state materialization during encode.
@@ -333,7 +340,10 @@ class EncodingBase {
     virtual void EncodeCircuits(Noise& noise, const std::string& simulatorIdentifier = "StabilizerState");
 
     ////////////////////////////////////////////////////////////
-    /// @brief Encodes a single circuit for the encoding scheme.
+    /// @brief Encodes @c logicalCircuit into @c encodedCircuit.
+    ///
+    /// Implementations also set @c encodedQubitCount, unless Setup() already has, and, when readout is ideal,
+    /// fill @c encodedIdealObservableCircuits.
     ///
     /// @param noise The noise object that determines some structures of the encoded circuit.
     ////////////////////////////////////////////////////////////
@@ -430,7 +440,7 @@ class EncodingBase {
         DecoderFaultModelMode mode = DecoderFaultModelMode::ADAPTIVE) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Augmented logical circuit used by localization and encoding (single pipeline per experiment).
+    /// @brief Returns the logical circuit to encode, acting on @c logicalQubits.
     ///
     /// @return Logical circuit layout after circuit-level augmentation.
     ////////////////////////////////////////////////////////////
@@ -451,7 +461,7 @@ class EncodingBase {
     std::size_t GetLogicalQubitCount() const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Encoded circuit as a stack of sub-circuit batches (single pipeline).
+    /// @brief Returns the physical circuit implementing @c logicalCircuit, as batches of sub-circuits.
     ///
     /// @return Encoded circuit batches in execution order.
     ////////////////////////////////////////////////////////////
@@ -645,7 +655,10 @@ class EncodingBase {
     std::unordered_map<PauliEigenstate, Simulator, ProjectHash<PauliEigenstate>> encodedIdealInitalizationStates;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Augmented logical layout shared by all component rows after `Initialize`.
+    /// @brief Logical circuit to encode, acting on @c logicalQubits.
+    ///
+    /// Set by Initialize() from the layout supplied by the circuit class, and shared by all component rows.
+    /// Includes the logical initialization and measurement cycles only when they are noisy.
     ////////////////////////////////////////////////////////////
     CircuitLayout logicalCircuit;
 
@@ -670,7 +683,13 @@ class EncodingBase {
     std::size_t logicalQubitCount = 0;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Single encoded circuit pipeline (sub-circuit batches).
+    /// @brief Physical circuit implementing @c logicalCircuit on the encoded register.
+    ///
+    /// Populated by EncodeCircuit(). Batches run in order; the sub-circuits within a batch run in parallel,
+    /// aligned at their first cycle. How logical cycles map to batches depends on the encoding.
+    /// Noise localization places faults on this circuit, so operations assumed ideal are held separately,
+    /// including preparation (@c encodedIdealInitalizationStates) and readout
+    /// (@c encodedIdealObservableCircuits) when they are noiseless.
     ////////////////////////////////////////////////////////////
     std::vector<std::vector<CircuitLayout>> encodedCircuit;
 

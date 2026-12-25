@@ -616,6 +616,20 @@ const std::vector<Detector>& ErrorCorrectionCodeBase::GetRegisteredDetectors() c
   return detectors;
 }
 
+////////////////////////////////////////////////////////////
+/// @brief Adds a calibration model tag to an identity.
+///
+/// An empty tag adds no field, so the identities of encodings without a tag do not depend on this function.
+///
+/// @param model Identity fields to extend.
+/// @param tag Result of ErrorCorrectionCodeBase::GetCalibrationModelTag().
+////////////////////////////////////////////////////////////
+static void AddCalibrationModelTag(nlohmann::json& model, const std::string& tag) {
+  if (!tag.empty()) {
+    model["calibrationModelTag"] = tag;
+  }
+}
+
 std::string ErrorCorrectionCodeBase::GetDecoderCacheIdentity() const {
   nlohmann::json model = {
       {"encoding", GetEncodingIdentifier(true)},
@@ -642,6 +656,7 @@ std::string ErrorCorrectionCodeBase::GetDecoderCacheIdentity() const {
   }
   std::sort(preparations.begin(), preparations.end());
   model["preparations"] = preparations;
+  AddCalibrationModelTag(model, GetCalibrationModelTag());
   return model.dump();
 }
 
@@ -665,7 +680,7 @@ std::string ErrorCorrectionCodeBase::GetFaultCalibrationIdentity(
     preparations.insert(
         DescribeCalibrationPreparation(initialization, dynamic_cast<const StabilizerState&>(reference())));
   }
-  const nlohmann::json model = {
+  nlohmann::json model = {
       {"encoding", GetEncodingIdentifier(true)},
       {"circuit", encodedCircuit},
       {"logicalCircuit", logicalCircuit},
@@ -674,6 +689,7 @@ std::string ErrorCorrectionCodeBase::GetFaultCalibrationIdentity(
       {"initializationNoisy", noisyInitalization},
       {"readoutNoisy", noisyObservables},
       {"preparations", preparations}};
+  AddCalibrationModelTag(model, GetCalibrationModelTag());
   const std::string modelIdentity = model.dump();
   nlohmann::json sites = nlohmann::json::array();
   const auto& schedule = noise.localization().GetEncodedLocalizedSchedule();

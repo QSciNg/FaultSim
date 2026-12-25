@@ -213,8 +213,8 @@ class ErrorCorrectionCodeBase : public EncodingBase {
     ////////////////////////////////////////////////////////////
     /// @brief Describes the encoding's whole resolved detector model without generating fault outcomes.
     ///
-    /// Includes circuit layouts, detectors, readouts, register mappings and the ideal preparation
-    /// tableaus/measurements of every state prepared so far. It therefore grows during training.
+    /// Includes circuit layouts, detectors, readouts, register mappings, any calibration model tag and the
+    /// ideal preparation tableaus/measurements of every state prepared so far. It therefore grows during training.
     ///
     /// @return Exact model description, or empty when ideal states are not stabilizer states.
     ////////////////////////////////////////////////////////////
@@ -230,7 +230,8 @@ class ErrorCorrectionCodeBase : public EncodingBase {
     ////////////////////////////////////////////////////////////
     /// @brief Identifies what determines a saved fault table or decoder setup.
     ///
-    /// Covers circuit layouts, the preparations of @p initializations and the ordered fault sites.
+    /// Covers circuit layouts, the preparations of @p initializations, the ordered fault sites and any calibration
+    /// model tag.
     /// Other states' preparations, readouts, contexts and detectors bound during training are excluded,
     /// so aggregate and single-state experiments of one state agree before and after training.
     /// Strength-dependent weights are excluded; operation support and placement are retained.
@@ -288,6 +289,28 @@ class ErrorCorrectionCodeBase : public EncodingBase {
         const PauliOperator& observable);
 
   protected:
+    ////////////////////////////////////////////////////////////
+    /// @brief Returns a tag that prevents stored fault data and decoders from being reused for an encoding they do not
+    ///        fit.
+    ///
+    /// Stored fault data is reused only when its identity matches that of the current run. The circuits and prepared
+    /// states in the identity do not show every choice that the data depends on, so this tag adds the missing ones.
+    ///
+    /// For example, fault data records which logical qubits each fault flips, which depends on the choice of logical
+    /// operators. Two logical bases of the same code can have equal circuits and prepared states. Without a tag, data
+    /// stored for one basis would be reused for the other and give wrong corrections without an error.
+    ///
+    /// Codes with such a choice must override this function and return text that changes whenever the choice does,
+    /// such as a hash of the logical operators. The text must be the same in every run that makes the same choice, or
+    /// stored data is never reused.
+    ///
+    /// @return Tag to include in the identities of stored fault data and cached decoders; empty by default, which
+    ///         leaves them unchanged.
+    ////////////////////////////////////////////////////////////
+    virtual std::string GetCalibrationModelTag() const {
+      return {};
+    }
+
     ////////////////////////////////////////////////////////////
     /// @brief Whether this encoding supplies exact symbolic detector/readout expressions.
     ///
@@ -358,12 +381,14 @@ class ErrorCorrectionCodeBase : public EncodingBase {
     const std::pair<PauliEigenstate, PauliOperator>* activeFaultOutcomeReadout = nullptr;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Maps a logical Pauli observable to physical coordinates for @c PeekPauliExpectation.
+    /// @brief Converts a logical Pauli observable into an equivalent signed Pauli product on the physical qubits.
     ///
     /// Default returns @p observable unchanged (logical coordinates match physical qubits).
+    /// Codes that spread a logical qubit over several physical qubits must override it.
+    /// Resulting Pauli product is used for @c PeekPauliExpectation.
     ///
-    /// @param observable Logical Pauli observable.
-    /// @return Joint encoded Pauli on simulator qubit coordinates.
+    /// @param observable Logical Pauli observable keyed by logical qubit coordinates.
+    /// @return Signed Pauli product keyed by physical qubit coordinates.
     ////////////////////////////////////////////////////////////
     virtual PauliOperator EncodeObservable(const PauliOperator& observable) const;
 
