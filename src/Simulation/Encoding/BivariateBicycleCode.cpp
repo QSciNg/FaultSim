@@ -1,9 +1,9 @@
 ////////////////////////////////////////////////////////////
 /// @file BivariateBicycleCode.cpp
-/// @brief Construction of bivariate bicycle codes and their logical operators.
+/// @brief Construction of bivariate bicycle codes, their logical operators and their encoding.
 ///
-/// Implements the presets, the text form of the parameters, the check matrices, and the search, pairing and validation
-/// of logical operators.
+/// Implements the presets, the text form of the parameters, the check matrices, the search, pairing and validation
+/// of logical operators, and the encoding class that prepares logical states.
 ///
 /// Author: Lim Hua En with the aid of Claude
 /// Tabsize: 2 spaces
@@ -11,13 +11,19 @@
 
 #include "BivariateBicycleCode.hpp"
 
+#include <Simulation/Noise/Noise.hpp>
+#include <Simulation/Simulator/Simulator.hpp>
 #include <Simulation/Utility/Numeric.hpp>
+#include <Simulation/Utility/Pauli.hpp>
 #include <Simulation/Utility/Strings.hpp>
 
 #include <algorithm>
+#include <map>
 #include <numeric>
 #include <random>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 ////////////////////////////////////////////////////////////
 /// @brief Preset codes of Bravyi et al. 2024; the term order matches the order as given in Table 3.
@@ -150,6 +156,80 @@ static Mod2Matrix SelectRows(const Mod2Matrix& matrix, const std::vector<std::si
     selected.row(ToIndex(index)) = matrix.row(ToIndex(rows[index]));
   }
   return selected;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Splits encoding arguments into code parameters and round count.
+///
+/// @param encodingArgs Preset name or `l|m|A|B|d`, optionally followed by `|r`.
+/// @return Code parameters and round count, which is the distance when omitted.
+/// @throws std::invalid_argument If the parameters or the round count are malformed.
+/// @throws std::overflow_error If l m exceeds BIVARIATE_BICYCLE_MAX_BLOCK_SIZE.
+////////////////////////////////////////////////////////////
+static std::pair<BivariateBicycleParameters, std::size_t> ParseEncodingArguments(const std::string& encodingArgs) {
+  const std::size_t fieldCount = SplitStringEveryDelimiter(encodingArgs, '|').size();
+  if ((fieldCount != 1) && (fieldCount != 2) && (fieldCount != 5) && (fieldCount != 6)) {
+    throw std::invalid_argument(
+        "BivariateBicycleCode: expected a preset or l|m|A|B|d, optionally followed by |r, got '" + encodingArgs + "'");
+  }
+  if ((fieldCount == 1) || (fieldCount == 5)) {
+    const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(encodingArgs);
+    return {parameters, parameters.distance};
+  }
+  const std::size_t delimiter = encodingArgs.rfind('|');
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(encodingArgs.substr(0, delimiter));
+  const std::size_t rounds =
+      ParsePositiveSize(RemoveWhitespace(encodingArgs.substr(delimiter + 1)), "BivariateBicycleCode rounds");
+  return {parameters, rounds};
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Lists the data qubits on which a physical operator acts.
+///
+/// @param operators Matrix with one operator per row and one column per data qubit.
+/// @param row Row of the operator.
+/// @param blockSize Number l m of X check qubits, whose indices come before those of the data qubits.
+/// @return Physical coordinates in increasing order.
+////////////////////////////////////////////////////////////
+static std::vector<QubitCoordinates> GetOperatorSupport(
+    const Mod2Matrix& operators,
+    const std::size_t row,
+    const std::size_t blockSize) {
+  std::vector<QubitCoordinates> support;
+  for (Eigen::Index column = 0; column < operators.cols(); ++column) {
+    if (operators(ToIndex(row), column) != 0) {
+      support.push_back(
+          {CheckedIntegerCast<std::uint16_t>(
+               blockSize + static_cast<std::size_t>(column), "BivariateBicycleCode data qubit index"),
+           0});
+    }
+  }
+  return support;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Places gates in the earliest layers that keep the order of gates on every qubit.
+///
+/// @param gates Gate labels and targets in execution order.
+/// @return Circuit in which no qubit is used twice in a layer.
+////////////////////////////////////////////////////////////
+static CircuitLayout ScheduleGates(const std::vector<std::pair<std::string, std::vector<QubitCoordinates>>>& gates) {
+  CircuitLayout circuit;
+  std::map<QubitCoordinates, std::size_t> nextFreeLayer;
+  for (const auto& [label, qubits] : gates) {
+    std::size_t layer = 0;
+    for (const QubitCoordinates& qubit : qubits) {
+      layer = std::max(layer, nextFreeLayer[qubit]);
+    }
+    if (layer >= circuit.size()) {
+      circuit.resize(layer + 1);
+    }
+    for (const QubitCoordinates& qubit : qubits) {
+      circuit[layer][label].push_back(qubit);
+      nextFreeLayer[qubit] = layer + 1;
+    }
+  }
+  return circuit;
 }
 
 BivariateBicycleParameters ParseBivariateBicycleParameters(const std::string& text) {
@@ -427,4 +507,203 @@ BivariateBicycleLogicalBasis BuildBivariateBicycleLogicalBasis(
   BivariateBicycleLogicalBasis basis = AssembleBivariateBicycleLogicalBasis(families, *pairing);
   ValidateBivariateBicycleLogicalBasis(checks, basis);
   return basis;
+}
+
+std::uint64_t HashBivariateBicycleLogicalBasis(const BivariateBicycleLogicalBasis& basis) {
+  std::uint64_t hash = FNV1A_64_OFFSET_BASIS;
+  for (const Mod2Matrix* operators : {&basis.logicalX, &basis.logicalZ}) {
+    hash = HashFnv1a64Word(static_cast<std::uint64_t>(operators->rows()), hash);
+    hash = HashFnv1a64Word(static_cast<std::uint64_t>(operators->cols()), hash);
+    for (Eigen::Index row = 0; row < operators->rows(); ++row) {
+      for (Eigen::Index column = 0; column < operators->cols(); ++column) {
+        hash = HashFnv1a64Word((*operators)(row, column), hash);
+      }
+    }
+  }
+  return hash;
+}
+
+BivariateBicycleCode::BivariateBicycleCode(const std::string& encodingArgs)
+    : ErrorCorrectionCodeBase(
+          ConstructParameterizedIdentifier("BivariateBicycleCode", NormalizeArgumentFormat(encodingArgs))) {
+  std::tie(parameters, configuredRounds) = ParseEncodingArguments(encodingArgs);
+  checks = BuildBivariateBicycleCheckMatrices(parameters);
+  logicalBasis = BuildBivariateBicycleLogicalBasis(parameters, checks);
+  const std::uint16_t distance =
+      CheckedIntegerCast<std::uint16_t>(parameters.distance, "BivariateBicycleCode distance");
+  codeDistances = {{'X', distance}, {'Z', distance}};
+  supportedDecoderIdentifiers = {"BPOSD"};
+  distancePreservingDecoderIdentifiers = {"BPOSD"};
+}
+
+std::string BivariateBicycleCode::NormalizeArgumentFormat(const std::string& encodingArgs) {
+  const auto [parsedParameters, rounds] = ParseEncodingArguments(encodingArgs);
+  std::string canonical = FormatBivariateBicycleParameters(parsedParameters);
+  if (rounds != parsedParameters.distance) {
+    canonical += "|" + std::to_string(rounds);
+  }
+  return canonical;
+}
+
+void BivariateBicycleCode::Setup(Noise& noise) {
+  (void)(noise);
+  if (logicalQubits.size() != checks.logicalQubitCount) {
+    const std::string expected = std::to_string(checks.logicalQubitCount);
+    throw std::invalid_argument(
+        "BivariateBicycleCode::Setup: " + GetEncodingIdentifier() + " has " + expected +
+        " logical qubits, but the circuit uses " + std::to_string(logicalQubits.size()) + "; use k=" + expected +
+        " in Memory");
+  }
+  if (noisyInitalization || noisyObservables) {
+    throw std::invalid_argument("BivariateBicycleCode::Setup: noisy logical preparation and readout are not supported");
+  }
+  for (const auto& [initialization, observableConfigs] : circuitConfigurations) {
+    (void)(initialization);
+    for (const auto& [observable, circuitIdentifier] : observableConfigs) {
+      if (!observable.second.empty()) {
+        throw std::invalid_argument(
+            "BivariateBicycleCode::Setup: only fidelity readout is supported, but " + circuitIdentifier +
+            " requests a Pauli observable");
+      }
+    }
+  }
+
+  encodedQubitCount = static_cast<std::uint64_t>(4 * parameters.l * parameters.m);
+}
+
+CircuitLayout BivariateBicycleCode::BuildStatePreparationCircuit(const PauliEigenstate& initialization) const {
+  const std::size_t blockSize = parameters.l * parameters.m;
+  std::vector<std::pair<char, bool>> targets(checks.logicalQubitCount, {'Z', true});
+  std::vector<std::size_t> xRows;
+  for (std::size_t row = 0; row < logicalQubits.size(); ++row) {
+    const auto target = initialization.find(logicalQubits[row]);
+    if (target == initialization.end()) {
+      continue;
+    }
+    const char axis = target->second.first;
+    if ((axis != 'X') && (axis != 'Y') && (axis != 'Z')) {
+      throw std::invalid_argument("BivariateBicycleCode::BuildStatePreparationCircuit: axis must be X, Y or Z");
+    }
+    targets[row] = target->second;
+    if (axis != 'Z') {
+      xRows.push_back(row);
+    }
+  }
+  std::vector<std::pair<std::string, std::vector<QubitCoordinates>>> gates;
+
+  // The all-zero state has every Z check and logical Z at +1. In the reduced matrix no other row contains the pivot
+  // of a row, so each Hadamard and its CNOTs set one X operator to +1 and keep the others. The Z operators that
+  // commute with all rows keep their value.
+  const Mod2RowEchelonResult xOperators =
+      Mod2RowEchelon(Mod2VStack(checks.hx, SelectRows(logicalBasis.logicalX, xRows)), true);
+  for (std::size_t row = 0; row < xOperators.rank; ++row) {
+    // The pivot is the first one of its row.
+    const std::vector<QubitCoordinates> support = GetOperatorSupport(xOperators.echelon, row, blockSize);
+    gates.push_back({"H", {support.front()}});
+    for (std::size_t index = 1; index < support.size(); ++index) {
+      gates.push_back({"CNOT", {support.front(), support[index]}});
+    }
+  }
+
+  for (std::size_t row = 0; row < targets.size(); ++row) {
+    const auto [axis, plusEigen] = targets[row];
+    if (axis == 'Y') {
+      // Logical S: a phase i where the parity of the logical Z support is odd maps logical X to Y = i X Z.
+      const std::vector<QubitCoordinates> support = GetOperatorSupport(logicalBasis.logicalZ, row, blockSize);
+      for (std::size_t index = 1; index < support.size(); ++index) {
+        gates.push_back({"CNOT", {support[index], support.front()}});
+      }
+      gates.push_back({"S", {support.front()}});
+      for (std::size_t index = support.size() - 1; index > 0; --index) {
+        gates.push_back({"CNOT", {support[index], support.front()}});
+      }
+    }
+    if (!plusEigen) {
+      const bool flipWithX = (axis == 'Z');
+      const Mod2Matrix& flipOperators = (flipWithX ? logicalBasis.logicalX : logicalBasis.logicalZ);
+      for (const QubitCoordinates& qubit : GetOperatorSupport(flipOperators, row, blockSize)) {
+        gates.push_back({flipWithX ? "X" : "Z", {qubit}});
+      }
+    }
+  }
+  return ScheduleGates(gates);
+}
+
+Simulator BivariateBicycleCode::EncodeState(
+    const PauliEigenstate& initializationState,
+    Noise& noise,
+    const std::string& simulatorIdentifier) {
+  (void)(noise);
+  Simulator encodedState(simulatorIdentifier, encodedQubitCount);
+  if (preparationRecord) {
+    encodedState().SetExecutionRecord(preparationRecord);
+  }
+  encodedState().Evolve(BuildStatePreparationCircuit(initializationState));
+  return encodedState;
+}
+
+PauliOperator BivariateBicycleCode::EncodeObservable(const PauliOperator& observable) const {
+  const std::size_t blockSize = parameters.l * parameters.m;
+  PauliOperator encoded{observable.first, {}};
+  for (const auto& [logicalQubit, axis] : observable.second) {
+    if ((axis != 'X') && (axis != 'Y') && (axis != 'Z')) {
+      throw std::invalid_argument("BivariateBicycleCode::EncodeObservable: axis must be X, Y or Z");
+    }
+    const std::size_t row = logicalQubitID.at(logicalQubit);
+    PauliOperator logical{false, {}};
+    if (axis != 'Z') {
+      for (const QubitCoordinates& qubit : GetOperatorSupport(logicalBasis.logicalX, row, blockSize)) {
+        logical.second[qubit] = 'X';
+      }
+    }
+    std::size_t overlap = 0;
+    if (axis != 'X') {
+      for (const QubitCoordinates& qubit : GetOperatorSupport(logicalBasis.logicalZ, row, blockSize)) {
+        const bool hasX = logical.second.contains(qubit);
+        logical.second[qubit] = (hasX ? 'Y' : 'Z');
+        overlap += (hasX ? 1 : 0);
+      }
+    }
+    // Logical Y is i X Z, and X Z = -i Y on each of the w shared qubits. As w is odd, i (-i)^w = (-1)^((w - 1) / 2).
+    logical.first = (overlap % 4 == 3);
+    encoded = MultiplyPauliOperators(encoded, logical);
+  }
+  return encoded;
+}
+
+std::string BivariateBicycleCode::GetCalibrationModelTag() const {
+  return std::to_string(HashBivariateBicycleLogicalBasis(logicalBasis));
+}
+
+std::unique_ptr<EncodingBase> BivariateBicycleCode::Clone() const {
+  return std::make_unique<BivariateBicycleCode>(*this);
+}
+
+std::unordered_map<std::string, double> BivariateBicycleCode::DecodeObservableExpectations(
+    Decoding&,
+    const Simulator&,
+    const PauliEigenstate&,
+    const PauliOperator&) {
+  throw std::logic_error("BivariateBicycleCode::DecodeObservableExpectations: only fidelity readout is supported");
+}
+
+// The methods below only make the class linkable until their bodies are written.
+void BivariateBicycleCode::EncodeCircuit(Noise&) {
+  throw std::logic_error("BivariateBicycleCode::EncodeCircuit: not implemented yet");
+}
+
+std::unordered_map<std::string, QubitOutcomes> BivariateBicycleCode::DecodeLogicalRegisters(
+    Decoding&,
+    const Simulator&,
+    const PauliOperator&,
+    const PauliEigenstate&) {
+  throw std::logic_error("BivariateBicycleCode::DecodeLogicalRegisters: not implemented yet");
+}
+
+std::vector<Detector> BivariateBicycleCode::ExtractDetectorFlips(const Simulator&) const {
+  throw std::logic_error("BivariateBicycleCode::ExtractDetectorFlips: not implemented yet");
+}
+
+QubitPauliCorrections BivariateBicycleCode::ExtractObservableFlips(const Simulator&, const PauliEigenstate&) const {
+  throw std::logic_error("BivariateBicycleCode::ExtractObservableFlips: not implemented yet");
 }

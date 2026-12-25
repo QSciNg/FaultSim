@@ -1,29 +1,40 @@
 ////////////////////////////////////////////////////////////
 /// @file test_bivariate_bicycle_code.cpp
-/// @brief Tests for the check matrices and logical operators of bivariate bicycle codes.
+/// @brief Tests for the check matrices, logical operators and encoding of bivariate bicycle codes.
 ///
 /// This test file checks:
 /// - Parsing, formatting and validation of code parameters
 /// - Check matrices and neighbor tables against a separate Kronecker-product construction
 /// - The logical basis of every preset, from the greedy pairing and from the pairing by inversion
 /// - Reproducibility of the basis and rejection of invalid ones
+/// - Encoding arguments, rejected configurations and the ideal preparation of logical Pauli eigenstates
 ///
 /// Author: Lim Hua En with the aid of Claude
 /// Tabsize: 2 spaces
 ////////////////////////////////////////////////////////////
 
 #include <Simulation/Encoding/BivariateBicycleCode.hpp>
+#include <Simulation/Encoding/RepetitionCode.hpp>
+#include <Simulation/Noise/Noise.hpp>
+#include <Simulation/Simulator/Simulator.hpp>
+#include <Simulation/Simulator/StabilizerState.hpp>
 #include <Simulation/Utility/Numeric.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <map>
 #include <optional>
 #include <ostream>
+#include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -546,4 +557,561 @@ TEST(BivariateBicycleLogicalBasisTest, RejectsInvalidBasis) {
   swappedRows.logicalX.row(0) = valid.logicalX.row(1);
   swappedRows.logicalX.row(1) = valid.logicalX.row(0);
   EXPECT_THROW(ValidateBivariateBicycleLogicalBasis(checks, swappedRows), std::runtime_error);
+}
+
+////////////////////////////////////////////////////////////
+/// @class BivariateBicycleCodeTestAccess
+/// @brief Exposes the state preparation and logical operators without encoding a circuit body.
+////////////////////////////////////////////////////////////
+class BivariateBicycleCodeTestAccess : public BivariateBicycleCode {
+  public:
+    using BivariateBicycleCode::BivariateBicycleCode;
+    using BivariateBicycleCode::EncodeObservable;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Tag to report instead of that of the logical basis, if set.
+    ////////////////////////////////////////////////////////////
+    std::optional<std::string> replacementTag;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Gets the replacement tag, or else that of the logical basis.
+    ///
+    /// @return Calibration model tag.
+    ////////////////////////////////////////////////////////////
+    std::string GetCalibrationModelTag() const override {
+      return replacementTag.value_or(BivariateBicycleCode::GetCalibrationModelTag());
+    }
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Leaves the encoded circuit empty, so that Initialize() only prepares states.
+    ////////////////////////////////////////////////////////////
+    void EncodeCircuit(Noise&) override {
+    }
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Prepares a state and returns the executed gates.
+    ///
+    /// @param initialization Logical Pauli eigenstates.
+    /// @param noise Noise object.
+    /// @return Prepared state and its execution record.
+    ////////////////////////////////////////////////////////////
+    std::pair<Simulator, SimulatorBase::ExecutionRecord> EncodeStateWithRecord(
+        const PauliEigenstate& initialization,
+        Noise& noise) {
+      SimulatorBase::ExecutionRecord record;
+      preparationRecord = &record;
+      Simulator state = EncodeState(initialization, noise, "StabilizerState");
+      preparationRecord = nullptr;
+      state().SetExecutionRecord(nullptr);
+      return {std::move(state), std::move(record)};
+    }
+};
+
+////////////////////////////////////////////////////////////
+/// @brief Builds a noise object for tests in which the noise is not used.
+///
+/// @return Circuit-level depolarizing noise.
+////////////////////////////////////////////////////////////
+static Noise MakeTestNoise() {
+  return Noise("Depolarizing[CircuitLevel]", {1e-3, 1e-3, 1});
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Initializes an encoding with an idle logical circuit.
+///
+/// @param code Encoding to initialize.
+/// @param initialization Logical Pauli eigenstates to prepare.
+/// @param logicalQubitCount Number of logical qubits in the circuit.
+/// @param noise Noise object.
+/// @param noisyInitialization Whether the logical preparation is noisy.
+/// @param noisyReadout Whether the logical readout is noisy.
+/// @param observable Logical observable; empty for fidelity readout.
+////////////////////////////////////////////////////////////
+static void InitializeMemory(
+    BivariateBicycleCode& code,
+    const PauliEigenstate& initialization,
+    const std::size_t logicalQubitCount,
+    Noise& noise,
+    const bool noisyInitialization = false,
+    const bool noisyReadout = false,
+    const PauliOperator& observable = {false, {}}) {
+  InstructionCycle idle;
+  for (std::size_t index = 0; index < logicalQubitCount; ++index) {
+    idle["I"].push_back({static_cast<std::uint16_t>(index), 0});
+  }
+  code.Initialize(
+      {{"Test", {idle}}}, {{initialization, {{observable, "Test"}}}}, noise, noisyInitialization, noisyReadout);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Prepares every logical qubit in the same Pauli eigenstate.
+///
+/// @param logicalQubitCount Number of logical qubits.
+/// @param axis Pauli axis.
+/// @param plusEigen Whether to select the +1 eigenstate.
+/// @return Eigenstate of logical qubits {i, 0}.
+////////////////////////////////////////////////////////////
+static PauliEigenstate MakeUniformEigenstate(
+    const std::size_t logicalQubitCount,
+    const char axis,
+    const bool plusEigen) {
+  PauliEigenstate initialization;
+  for (std::size_t index = 0; index < logicalQubitCount; ++index) {
+    initialization[{static_cast<std::uint16_t>(index), 0}] = {axis, plusEigen};
+  }
+  return initialization;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Builds the physical operator X, Z, or i X Z of one X row and one Z row.
+///
+/// The product i X Z of overlapping supports has w letters Y. Each is i X Z of its qubit, so the sign is
+/// i / i^w = (-1)^((w - 1) / 2) for odd w.
+///
+/// @param xRow Support of X, or an empty vector for none.
+/// @param zRow Support of Z, or an empty vector for none.
+/// @return Signed Pauli operator on the data qubits, which follow the X check qubits.
+////////////////////////////////////////////////////////////
+static PauliOperator MakePhysicalPauli(const Mod2Vector& xRow, const Mod2Vector& zRow) {
+  const Eigen::Index columns = std::max(xRow.size(), zRow.size());
+  PauliOperator pauli{false, {}};
+  std::size_t overlap = 0;
+  for (Eigen::Index column = 0; column < columns; ++column) {
+    const bool hasX = ((xRow.size() > 0) && (xRow(column) != 0));
+    const bool hasZ = ((zRow.size() > 0) && (zRow(column) != 0));
+    if (!hasX && !hasZ) {
+      continue;
+    }
+    overlap += ((hasX && hasZ) ? 1 : 0);
+    pauli.second[{static_cast<std::uint16_t>(columns / 2 + column), 0}] = (hasX ? (hasZ ? 'Y' : 'X') : 'Z');
+  }
+  pauli.first = (overlap % 4 == 3);
+  return pauli;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Checks the checks and logical operators of a prepared state.
+///
+/// @param state Prepared state.
+/// @param checks Check matrices of the code.
+/// @param basis Logical basis of the code.
+/// @param initialization Expected eigenstate of logical qubits {i, 0}.
+////////////////////////////////////////////////////////////
+static void ExpectLogicalEigenstate(
+    const Simulator& state,
+    const BivariateBicycleCheckMatrices& checks,
+    const BivariateBicycleLogicalBasis& basis,
+    const PauliEigenstate& initialization) {
+  const auto Expectation = [&](const PauliOperator& pauli) {
+    return (pauli.first ? -1.0 : 1.0) * state().PeekPauliExpectation({false, pauli.second});
+  };
+  const Mod2Vector none;
+  for (Eigen::Index row = 0; row < checks.hx.rows(); ++row) {
+    ASSERT_DOUBLE_EQ(Expectation(MakePhysicalPauli(checks.hx.row(row).transpose(), none)), 1.0) << "X check " << row;
+    ASSERT_DOUBLE_EQ(Expectation(MakePhysicalPauli(none, checks.hz.row(row).transpose())), 1.0) << "Z check " << row;
+  }
+  for (const auto& [qubit, target] : initialization) {
+    const Mod2Vector xRow = basis.logicalX.row(qubit[0]).transpose();
+    const Mod2Vector zRow = basis.logicalZ.row(qubit[0]).transpose();
+    const std::map<char, PauliOperator> logicals = {
+        {'X', MakePhysicalPauli(xRow, none)},
+        {'Y', MakePhysicalPauli(xRow, zRow)},
+        {'Z', MakePhysicalPauli(none, zRow)}};
+    for (const auto& [axis, logical] : logicals) {
+      const double expected = ((axis == target.first) ? (target.second ? 1.0 : -1.0) : 0.0);
+      ASSERT_DOUBLE_EQ(Expectation(logical), expected) << "logical " << axis << " of qubit " << qubit[0];
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Every preset prepares all six uniform Pauli eigenstates and a state that mixes them.
+////////////////////////////////////////////////////////////
+TEST_P(BivariateBicyclePresetTest, PreparesLogicalPauliEigenstates) {
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(GetParam().name);
+  const BivariateBicycleCheckMatrices checks = BuildBivariateBicycleCheckMatrices(parameters);
+  const BivariateBicycleLogicalBasis basis = BuildBivariateBicycleLogicalBasis(parameters, checks);
+  const std::size_t k = GetParam().logicalQubitCount;
+
+  std::vector<PauliEigenstate> initializations;
+  PauliEigenstate mixed;
+  for (const char axis : {'X', 'Y', 'Z'}) {
+    for (const bool plusEigen : {true, false}) {
+      const std::size_t index = initializations.size();
+      initializations.push_back(MakeUniformEigenstate(k, axis, plusEigen));
+      mixed[{static_cast<std::uint16_t>(index), 0}] = {axis, plusEigen};
+    }
+  }
+  initializations.push_back(mixed);
+
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code(GetParam().name);
+  InitializeMemory(code, initializations.front(), k, noise);
+  for (std::size_t index = 0; index < initializations.size(); ++index) {
+    SCOPED_TRACE("initialization " + std::to_string(index));
+    const Simulator state = code.EncodeState(initializations[index], noise, "StabilizerState");
+    PauliEigenstate expected = initializations[index];
+    for (std::size_t qubit = 0; qubit < k; ++qubit) {
+      expected.try_emplace({static_cast<std::uint16_t>(qubit), 0}, 'Z', true);
+    }
+    ExpectLogicalEigenstate(state, checks, basis, expected);
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The preparation has no measurements or resets, uses only data qubits, and repeats exactly.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, PreparesStatesWithReproducibleGates) {
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code("72");
+  const PauliEigenstate initialization = MakeUniformEigenstate(12, 'Y', false);
+  InitializeMemory(code, initialization, 12, noise);
+  const auto [first, firstRecord] = code.EncodeStateWithRecord(initialization, noise);
+  const auto [second, secondRecord] = code.EncodeStateWithRecord(initialization, noise);
+
+  ASSERT_FALSE(firstRecord.operations.empty());
+  ASSERT_EQ(firstRecord.operations.size(), secondRecord.operations.size());
+  const std::set<std::string> allowedGates = {"H", "CNOT", "S", "Z"};
+  std::map<std::uint64_t, std::set<QubitCoordinates>> usedByCycle;
+  for (std::size_t index = 0; index < firstRecord.operations.size(); ++index) {
+    const auto& operation = firstRecord.operations[index];
+    EXPECT_EQ(operation.label, secondRecord.operations[index].label);
+    EXPECT_EQ(operation.qubits, secondRecord.operations[index].qubits);
+    EXPECT_TRUE(allowedGates.contains(operation.label)) << operation.label;
+    for (const QubitCoordinates& qubit : operation.qubits) {
+      EXPECT_TRUE((qubit[0] >= 36) && (qubit[0] < 108)) << "qubit " << qubit[0] << " is not a data qubit";
+      EXPECT_TRUE(usedByCycle[operation.cycle].insert(qubit).second) << "qubit " << qubit[0] << " is used twice";
+    }
+  }
+  EXPECT_TRUE(first().GetMeasurementRegister().empty());
+  EXPECT_EQ(
+      static_cast<std::string>(dynamic_cast<const StabilizerState&>(first())),
+      static_cast<std::string>(dynamic_cast<const StabilizerState&>(second())));
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Measures every check of one type with its check qubit and resets the check qubits.
+///
+/// @param state State to measure; the check qubits must be in |0>.
+/// @param checkMatrix Check matrix with one check per row and one column per data qubit.
+/// @param measuresX Whether the checks are X checks, whose qubits come first; Z check qubits come last.
+/// @return One entry per check, equal to 1 for the outcome -1.
+////////////////////////////////////////////////////////////
+static Mod2Vector MeasureChecks(Simulator& state, const Mod2Matrix& checkMatrix, const bool measuresX) {
+  const Eigen::Index blockSize = checkMatrix.rows();
+  const Eigen::Index firstCheckQubit = (measuresX ? 0 : 3 * blockSize);
+  std::vector<QubitCoordinates> checkQubits;
+  CircuitLayout gates;
+  for (Eigen::Index row = 0; row < blockSize; ++row) {
+    const QubitCoordinates checkQubit = {static_cast<std::uint16_t>(firstCheckQubit + row), 0};
+    checkQubits.push_back(checkQubit);
+    for (Eigen::Index column = 0; column < checkMatrix.cols(); ++column) {
+      if (checkMatrix(row, column) != 0) {
+        const QubitCoordinates dataQubit = {static_cast<std::uint16_t>(blockSize + column), 0};
+        gates.push_back(
+            {{"CNOT",
+              (measuresX ? std::vector<QubitCoordinates>{checkQubit, dataQubit}
+                         : std::vector<QubitCoordinates>{dataQubit, checkQubit})}});
+      }
+    }
+  }
+  if (measuresX) {
+    gates.insert(gates.begin(), {{"H", checkQubits}});
+    gates.push_back({{"H", checkQubits}});
+  }
+  gates.push_back({{"MZ", checkQubits}});
+  state().Evolve(gates);
+  const QubitOutcomes outcomes = state().GetMeasurementRegister().crbegin()->second;
+  state().Evolve({{{"RZ", checkQubits}}});
+
+  Mod2Vector syndrome(blockSize);
+  for (Eigen::Index row = 0; row < blockSize; ++row) {
+    syndrome(row) = ((outcomes.at(checkQubits[static_cast<std::size_t>(row)]) < 0) ? 1 : 0);
+  }
+  return syndrome;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Finds data qubits whose flips produce a syndrome.
+///
+/// @param checkMatrix Check matrix.
+/// @param syndrome Syndrome in the column space of @p checkMatrix.
+/// @return Vector e with checkMatrix * e = syndrome (mod 2).
+////////////////////////////////////////////////////////////
+static Mod2Vector SolveSyndrome(const Mod2Matrix& checkMatrix, const Mod2Vector& syndrome) {
+  const Mod2RowEchelonResult reduced = Mod2RowEchelon(checkMatrix, true);
+  const Mod2Vector reducedSyndrome = Mod2MultiplyVector(reduced.transform, syndrome);
+  Mod2Vector solution = Mod2Vector::Zero(checkMatrix.cols());
+  for (std::size_t row = 0; row < reduced.rank; ++row) {
+    solution(static_cast<Eigen::Index>(reduced.pivotColumns[row])) = reducedSyndrome(static_cast<Eigen::Index>(row));
+  }
+  return solution;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The preparation gives the same state as projecting a product state onto the code space.
+///
+/// Logical |0> starts from data qubits in |0> and measures the X checks. Logical |+> starts from data qubits in |+> and
+/// measures the Z checks. Pauli gates of the other type then turn every outcome to +1.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, PreparationMatchesProjection) {
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters("72");
+  const BivariateBicycleCheckMatrices checks = BuildBivariateBicycleCheckMatrices(parameters);
+  const std::size_t blockSize = parameters.l * parameters.m;
+  std::vector<QubitCoordinates> allQubits;
+  for (std::size_t index = 0; index < 4 * blockSize; ++index) {
+    allQubits.push_back({static_cast<std::uint16_t>(index), 0});
+  }
+  const std::vector<QubitCoordinates> dataQubits(
+      allQubits.begin() + static_cast<std::ptrdiff_t>(blockSize),
+      allQubits.begin() + static_cast<std::ptrdiff_t>(3 * blockSize));
+
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code("72");
+  InitializeMemory(code, {}, checks.logicalQubitCount, noise);
+  for (const char axis : {'Z', 'X'}) {
+    Simulator encoded =
+        code.EncodeState(MakeUniformEigenstate(checks.logicalQubitCount, axis, true), noise, "StabilizerState");
+    encoded().RegisterQubits(allQubits);
+
+    const bool measuresX = (axis == 'Z');
+    const Mod2Matrix& measuredChecks = (measuresX ? checks.hx : checks.hz);
+    for (const std::uint32_t seed : {1U, 2U, 3U}) {
+      SCOPED_TRACE(std::string("logical ") + axis + ", seed " + std::to_string(seed));
+      Simulator projected("StabilizerState", 4 * blockSize, std::mt19937(seed));
+      projected().RegisterQubits(allQubits);
+      if (!measuresX) {
+        projected().Evolve({{{"H", dataQubits}}});
+      }
+      const Mod2Vector syndrome = MeasureChecks(projected, measuredChecks, measuresX);
+      ASSERT_FALSE(syndrome.isZero()) << "the correction is not exercised";
+      const Mod2Vector correction = SolveSyndrome(measuredChecks, syndrome);
+      std::vector<QubitCoordinates> flippedQubits;
+      for (std::size_t column = 0; column < dataQubits.size(); ++column) {
+        if (correction(static_cast<Eigen::Index>(column)) != 0) {
+          flippedQubits.push_back(dataQubits[column]);
+        }
+      }
+      projected().Evolve({{{(measuresX ? "Z" : "X"), flippedQubits}}});
+      EXPECT_TRUE(MeasureChecks(projected, measuredChecks, measuresX).isZero());
+
+      // A complete set of generators fixes the state, so equal signs on all of them mean equal states.
+      const std::vector<PauliOperator> generators =
+          dynamic_cast<const StabilizerState&>(projected()).GetStabilizerGenerators();
+      ASSERT_EQ(generators.size(), allQubits.size());
+      for (const PauliOperator& generator : generators) {
+        ASSERT_DOUBLE_EQ((generator.first ? -1.0 : 1.0) * encoded().PeekPauliExpectation(generator), 1.0);
+      }
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The preparation rejects an axis that is not a Pauli axis.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, RejectsUnknownPreparationAxis) {
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code("72");
+  InitializeMemory(code, {}, 12, noise);
+  EXPECT_THROW(code.EncodeState({{{0, 0}, {'Q', true}}}, noise, "StabilizerState"), std::invalid_argument);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The round count is an optional last field that is dropped when it equals the distance.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, NormalizesRoundCount) {
+  EXPECT_EQ(BivariateBicycleCode::NormalizeArgumentFormat("144"), "144");
+  EXPECT_EQ(BivariateBicycleCode::NormalizeArgumentFormat("144|12"), "144");
+  EXPECT_EQ(BivariateBicycleCode::NormalizeArgumentFormat(" 144 | 6 "), "144|6");
+  EXPECT_EQ(BivariateBicycleCode::NormalizeArgumentFormat("12|6|x3+y1+y2|y3+x1+x2|12"), "144");
+  EXPECT_EQ(BivariateBicycleCode::NormalizeArgumentFormat("12|6|x3+y1+y2|y3+x1+x2|12|6"), "144|6");
+  const std::string custom = "12|6|y1+x3+y2|y3+x1+x2|12";
+  EXPECT_EQ(
+      BivariateBicycleCode::NormalizeArgumentFormat(custom + "|12"),
+      BivariateBicycleCode::NormalizeArgumentFormat(custom));
+  EXPECT_EQ(
+      BivariateBicycleCode::NormalizeArgumentFormat(custom + "|6"),
+      BivariateBicycleCode::NormalizeArgumentFormat(custom) + "|6");
+  for (const char* invalid : {"", "144|", "144|0", "144|-1", "144|x", "144|6|6", "|6"}) {
+    EXPECT_THROW(BivariateBicycleCode::NormalizeArgumentFormat(invalid), std::invalid_argument) << invalid;
+  }
+  try {
+    BivariateBicycleCode::NormalizeArgumentFormat("144|6|6");
+    ADD_FAILURE() << "arguments with three fields were accepted";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_NE(std::string(error.what()).find("optionally followed by |r"), std::string::npos) << error.what();
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The constructor sets the identifier, distances and supported decoders.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, ConstructsFromArguments) {
+  const BivariateBicycleCode code("144|6");
+  EXPECT_EQ(code.GetEncodingIdentifier(), "BivariateBicycleCode(144|6)");
+  EXPECT_EQ(code.GetCodeDistances(), (std::unordered_map<char, std::uint16_t>{{'X', 12}, {'Z', 12}}));
+  EXPECT_EQ(code.GetSupportedDecoderIdentifiers(), (std::unordered_set<std::string>{"BPOSD"}));
+  EXPECT_EQ(code.Clone()->GetEncodingIdentifier(), code.GetEncodingIdentifier());
+  EXPECT_THROW(BivariateBicycleCode("145"), std::invalid_argument);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Configurations outside ideal memory on all k logical qubits are rejected.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, RejectsUnsupportedConfigurations) {
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code("72");
+  EXPECT_NO_THROW(InitializeMemory(code, {}, 12, noise));
+  EXPECT_THROW(InitializeMemory(code, {}, 11, noise), std::invalid_argument);
+  EXPECT_THROW(InitializeMemory(code, {}, 13, noise), std::invalid_argument);
+  EXPECT_THROW(InitializeMemory(code, {}, 12, noise, true, false), std::invalid_argument);
+  EXPECT_THROW(InitializeMemory(code, {}, 12, noise, false, true), std::invalid_argument);
+  EXPECT_THROW(InitializeMemory(code, {}, 12, noise, false, false, {false, {{{0, 0}, 'Z'}}}), std::invalid_argument);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Single-qubit logical observables match the logical basis and keep the requested sign.
+////////////////////////////////////////////////////////////
+TEST_P(BivariateBicyclePresetTest, EncodesSingleQubitObservables) {
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(GetParam().name);
+  const BivariateBicycleLogicalBasis basis =
+      BuildBivariateBicycleLogicalBasis(parameters, BuildBivariateBicycleCheckMatrices(parameters));
+  const std::size_t k = GetParam().logicalQubitCount;
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code(GetParam().name);
+  InitializeMemory(code, {}, k, noise);
+
+  const Mod2Vector none;
+  for (std::size_t index = 0; index < k; ++index) {
+    SCOPED_TRACE("logical qubit " + std::to_string(index));
+    const QubitCoordinates qubit = {static_cast<std::uint16_t>(index), 0};
+    const Mod2Vector xRow = basis.logicalX.row(static_cast<Eigen::Index>(index)).transpose();
+    const Mod2Vector zRow = basis.logicalZ.row(static_cast<Eigen::Index>(index)).transpose();
+    EXPECT_EQ(code.EncodeObservable({false, {{qubit, 'X'}}}), MakePhysicalPauli(xRow, none));
+    EXPECT_EQ(code.EncodeObservable({false, {{qubit, 'Z'}}}), MakePhysicalPauli(none, zRow));
+    const PauliOperator logicalY = MakePhysicalPauli(xRow, zRow);
+    EXPECT_EQ(code.EncodeObservable({false, {{qubit, 'Y'}}}), logicalY);
+    EXPECT_EQ(code.EncodeObservable({true, {{qubit, 'Y'}}}), (PauliOperator{!logicalY.first, logicalY.second}));
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief A joint observable has the product of the prepared signs, whichever axes it combines.
+////////////////////////////////////////////////////////////
+TEST_P(BivariateBicyclePresetTest, EncodesJointObservables) {
+  const std::size_t k = GetParam().logicalQubitCount;
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code(GetParam().name);
+  InitializeMemory(code, {}, k, noise);
+
+  for (std::size_t shift = 0; shift < 3; ++shift) {
+    PauliEigenstate initialization;
+    for (std::size_t index = 0; index < k; ++index) {
+      initialization[{static_cast<std::uint16_t>(index), 0}] = {"XYZ"[(index + shift) % 3], (index % 4 != 1)};
+    }
+    const Simulator state = code.EncodeState(initialization, noise, "StabilizerState");
+    PauliOperator observable{false, {}};
+    double expected = 1.0;
+    for (const auto& [qubit, target] : initialization) {
+      observable.second[qubit] = target.first;
+      expected *= (target.second ? 1.0 : -1.0);
+      // The observable grows by one logical qubit at a time, so every prefix is checked.
+      const PauliOperator encoded = code.EncodeObservable(observable);
+      EXPECT_DOUBLE_EQ((encoded.first ? -1.0 : 1.0) * state().PeekPauliExpectation(encoded), expected)
+          << "shift " << shift << ", " << observable.second.size() << " logical qubits";
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The empty observable is the identity, and unknown axes and logical qubits are rejected.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, HandlesEmptyAndInvalidObservables) {
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code("72");
+  InitializeMemory(code, {}, 12, noise);
+  EXPECT_EQ(code.EncodeObservable({false, {}}), (PauliOperator{false, {}}));
+  EXPECT_THROW(code.EncodeObservable({false, {{{0, 0}, 'Q'}}}), std::invalid_argument);
+  EXPECT_THROW(code.EncodeObservable({false, {{{12, 0}, 'Z'}}}), std::out_of_range);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The bases of the presets contain logical Y operators of both signs, so the tests cover the sign rule.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, PresetsCoverBothLogicalYSigns) {
+  Noise noise = MakeTestNoise();
+  std::set<bool> signs;
+  for (const auto& [name, k] : std::map<std::string, std::size_t>{{"72", 12}, {"90", 8}, {"144", 12}}) {
+    BivariateBicycleCodeTestAccess code(name);
+    InitializeMemory(code, {}, k, noise);
+    for (std::size_t index = 0; index < k; ++index) {
+      signs.insert(code.EncodeObservable({false, {{{static_cast<std::uint16_t>(index), 0}, 'Y'}}}).first);
+    }
+  }
+  EXPECT_EQ(signs, (std::set<bool>{false, true}));
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The basis hash repeats for equal bases and changes with any entry, the row order or the matrix sizes.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleLogicalBasisTest, HashIdentifiesTheBasis) {
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters("72");
+  const BivariateBicycleCheckMatrices checks = BuildBivariateBicycleCheckMatrices(parameters);
+  const BivariateBicycleLogicalBasis basis = BuildBivariateBicycleLogicalBasis(parameters, checks);
+  const std::uint64_t hash = HashBivariateBicycleLogicalBasis(basis);
+  EXPECT_EQ(HashBivariateBicycleLogicalBasis(BuildBivariateBicycleLogicalBasis(parameters, checks)), hash);
+
+  BivariateBicycleLogicalBasis changedX = basis;
+  changedX.logicalX(0, 0) ^= 1;
+  EXPECT_NE(HashBivariateBicycleLogicalBasis(changedX), hash);
+  BivariateBicycleLogicalBasis changedZ = basis;
+  changedZ.logicalZ(changedZ.logicalZ.rows() - 1, changedZ.logicalZ.cols() - 1) ^= 1;
+  EXPECT_NE(HashBivariateBicycleLogicalBasis(changedZ), hash);
+
+  // Swapping two logical qubits gives a valid basis of the same code.
+  BivariateBicycleLogicalBasis swapped = basis;
+  swapped.logicalX.row(0).swap(swapped.logicalX.row(1));
+  swapped.logicalZ.row(0).swap(swapped.logicalZ.row(1));
+  EXPECT_NO_THROW(ValidateBivariateBicycleLogicalBasis(checks, swapped));
+  EXPECT_NE(HashBivariateBicycleLogicalBasis(swapped), hash);
+
+  EXPECT_NE(
+      HashBivariateBicycleLogicalBasis({Mod2Matrix::Zero(2, 3), Mod2Matrix::Zero(2, 3)}),
+      HashBivariateBicycleLogicalBasis({Mod2Matrix::Zero(3, 2), Mod2Matrix::Zero(3, 2)}));
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The identities of stored fault data and cached decoders include the basis hash.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, IdentitiesIncludeTheLogicalBasis) {
+  Noise noise = MakeTestNoise();
+  const PauliEigenstate initialization = MakeUniformEigenstate(12, 'Z', true);
+  BivariateBicycleCodeTestAccess code("72");
+  InitializeMemory(code, initialization, 12, noise);
+  const std::string faultIdentity = code.GetFaultCalibrationIdentity(noise, {initialization});
+  const std::string decoderIdentity = code.GetDecoderCacheIdentity();
+  EXPECT_NE(faultIdentity.find(code.GetCalibrationModelTag()), std::string::npos);
+  EXPECT_NE(decoderIdentity.find(code.GetCalibrationModelTag()), std::string::npos);
+
+  BivariateBicycleCodeTestAccess repeated("72");
+  InitializeMemory(repeated, initialization, 12, noise);
+  EXPECT_EQ(repeated.GetFaultCalibrationIdentity(noise, {initialization}), faultIdentity);
+  EXPECT_EQ(repeated.GetDecoderCacheIdentity(), decoderIdentity);
+
+  // The circuit and the prepared state stay the same, so only the tag can change the identities.
+  repeated.replacementTag = "another basis";
+  EXPECT_NE(repeated.GetFaultCalibrationIdentity(noise, {initialization}), faultIdentity);
+  EXPECT_NE(repeated.GetDecoderCacheIdentity(), decoderIdentity);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief An encoding without a tag has no tag field in its identities.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, EmptyTagLeavesIdentitiesUnchanged) {
+  Noise noise = MakeTestNoise();
+  RepetitionCode code("Z|3");
+  const PauliEigenstate initialization = {{{0, 0}, {'Z', true}}};
+  code.Initialize({{"Test", {{{"I", {{0, 0}}}}}}}, {{initialization, {{{false, {}}, "Test"}}}}, noise, false, false);
+  EXPECT_EQ(code.GetFaultCalibrationIdentity(noise, {initialization}).find("calibrationModelTag"), std::string::npos);
+  EXPECT_EQ(code.GetDecoderCacheIdentity().find("calibrationModelTag"), std::string::npos);
 }
