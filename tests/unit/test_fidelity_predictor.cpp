@@ -154,10 +154,13 @@ TEST(FidelityPredictorTest, EncodingsDispatchToBoundedStretchedModel) {
            {"SteaneCode(1|3)", 0.5},
            {"RotatedSurfaceCode(3)", 0.5},
            {"RepetitionCode(Z|3)", 0.5},
+           {"BivariateBicycleCode(72)", 1.0 / 4096.0},
+           {"BivariateBicycleCode(90|3)", 1.0 / 256.0},
            {"None", 0.0},
            {"CliNR(2|1)", 0.0}}) {
     SCOPED_TRACE(encoding);
     EXPECT_TRUE(Encoding::UsesBoundedStretchedModel(encoding));
+    EXPECT_DOUBLE_EQ(Encoding::GetLargeFaultFidelity(encoding), tail);
     FidelityFitRequest direct = request;
     direct.tailFidelity = tail;
     const auto reference = GetBoundedStretchedFidelityPredictor(direct);

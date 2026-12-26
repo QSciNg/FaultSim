@@ -39,6 +39,7 @@ FaultSim/
 │       ├── Encoding/             # Error-correction and error-mitigation encodings
 │       │   ├── EncodingBase.hpp  # Abstract encoding interface
 │       │   ├── ErrorCorrectionCodeBase.hpp
+│       │   ├── BivariateBicycleCode.hpp
 │       │   ├── CliNR.hpp
 │       │   ├── FourTwoTwoCode.hpp
 │       │   ├── RepetitionCode.hpp
@@ -98,6 +99,8 @@ simulator runs.
 - **`SteaneCode`**: the [[7,1,3]] Calderbank-Shor-Steane (CSS) code, which corrects any single-qubit error
 - **`RotatedSurfaceCode`**: rotated surface-code patches of odd distance, with logical Clifford gates performed by
   lattice surgery
+- **`BivariateBicycleCode`**: bivariate bicycle codes [Bravyi et al., 2024], which store several logical qubits in one
+  block; logical memory only
 - **`FourTwoTwoCode`**: the [[4,2,2]] error-detecting code, with weakly fault-tolerant logical gates
   [Gerhard and Brun, 2024]; a run whose checks fail is discarded and started again
 - **`CliNR`**: Clifford noise reduction (CliNR) [Delfosse and Tham, 2025], an error-mitigation protocol that verifies
@@ -439,6 +442,9 @@ This work builds on the methods of these papers:
 - **[Bennink et al., 2017]** R. S. Bennink et al., "Unbiased simulation of near-Clifford quantum circuits",
   Physical Review A 95, 062337 ([arXiv:1703.00111](https://arxiv.org/abs/1703.00111)): quasi-probability sampling
   of non-Clifford noise in stabilizer simulation
+- **[Bravyi et al., 2024]** S. Bravyi et al., "High-threshold and low-overhead fault-tolerant quantum memory", Nature
+  627, 778 ([arXiv:2308.07915](https://arxiv.org/abs/2308.07915)): bivariate bicycle codes,
+  their construction and syndrome extraction
 - **[Chase and Labib, 2026]** B. A. Chase and F. Labib, "Clifft: Fast exact simulation of near-Clifford quantum
   circuits" ([arXiv:2604.27058](https://arxiv.org/abs/2604.27058),
   [implementation](https://github.com/unitaryfoundation/clifft)): the frame-factored state vector, which FaultSim

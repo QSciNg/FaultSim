@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "BivariateBicycleCode.hpp"
 #include "CliNR.hpp"
 #include "EncodingBase.hpp"
 #include "FourTwoTwoCode.hpp"
@@ -40,7 +41,8 @@
 ////////////////////////////////////////////////////////////
 /// @brief Encoding submodule names recognized as ClearData targets.
 ////////////////////////////////////////////////////////////
-inline const std::array<std::string, 6> ENCODING_SUBMODULES = {
+inline const std::array<std::string, 7> ENCODING_SUBMODULES = {
+    "BivariateBicycleCode",
     "FourTwoTwoCode",
     "RepetitionCode",
     "RotatedSurfaceCode",
@@ -67,7 +69,7 @@ inline const std::array<std::string, 6> ENCODING_SUBMODULES = {
 ///   GetAcceptancePredictor, which otherwise returns one;
 /// - an entry in UsesBoundedStretchedModel when its predictor is the bounded stretched model, in
 ///   UsesSignedAcceptanceProjection when its rejecting collation uses the signed accepted mass, and in
-///   GetLargeFaultFidelity when its large-fault fidelity is 0 rather than 1/2;
+///   GetLargeFaultFidelity when its large-fault fidelity is not 1/2;
 /// - branches in GetComponentEncodingSchemes and AggregateData when a parent identifier expands into several runs.
 ///
 /// The implementation lists the decoders it accepts as EncodingBase describes.
@@ -91,8 +93,8 @@ class Encoding {
     ///
     /// Such encodings receive unclipped normalized-importance-sampling (NIS) stratum means and fit weights
     /// projected from P(k), the probability of k sampled faults; those without rejection fit strata pooled
-    /// across strengths. True for None, Clifford Noise Reduction (CliNR), RepetitionCode, SteaneCode and
-    /// RotatedSurfaceCode.
+    /// across strengths. True for None, Clifford Noise Reduction (CliNR), BivariateBicycleCode, RepetitionCode,
+    /// SteaneCode and RotatedSurfaceCode.
     ///
     /// @param encodingScheme Concrete encoding identifier.
     /// @return True when GetFidelityPredictor dispatches to GetBoundedStretchedFidelityPredictor.
@@ -183,7 +185,8 @@ class Encoding {
     /// @brief Fidelity the encoding's fault-count model approaches at large fault counts.
     ///
     /// Matches each GetFidelityPredictor(): 0 for circuit readouts (None, CliNR), whose outputs decay to
-    /// zero fidelity, and 1/2 for memories, whose fully randomized readout has fidelity 1/2.
+    /// zero fidelity, and 1/2 for memories, whose fully randomized readout has fidelity 1/2. BivariateBicycleCode
+    /// reads k logical qubits jointly and approaches 2^-k.
     ///
     /// @param encodingScheme Encoding identifier.
     /// @return Large-fault fidelity L.

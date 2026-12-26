@@ -13,11 +13,13 @@
 
 #include <Simulation/Noise/Noise.hpp>
 #include <Simulation/Simulator/Simulator.hpp>
+#include <Simulation/Simulator/StabilizerState.hpp>
 #include <Simulation/Utility/Numeric.hpp>
 #include <Simulation/Utility/Pauli.hpp>
 #include <Simulation/Utility/Strings.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <numeric>
 #include <random>
@@ -35,6 +37,20 @@ static const std::array<BivariateBicycleParameters, 5> BIVARIATE_BICYCLE_PRESETS
     {12, 6, {{{3, 0}, {0, 1}, {0, 2}}}, {{{0, 3}, {1, 0}, {2, 0}}}, 12},  // [[144, 12, 12]]
     {12, 12, {{{3, 0}, {0, 2}, {0, 7}}}, {{{0, 3}, {1, 0}, {2, 0}}}, 18},  // [[288, 12, 18]]
 }};
+
+////////////////////////////////////////////////////////////
+/// @brief Term of A (0 to 2) or B (3 to 5) through which the X checks act in each of their six CNOT layers.
+///
+/// Follows the syndrome round of Bravyi et al. 2024, in which X checks start one layer after the Z checks. Together
+/// with Z_CHECK_CNOT_ORDER it uses each data qubit at most once per layer and keeps the check qubits unentangled with
+/// each other; most other orders do not.
+////////////////////////////////////////////////////////////
+static constexpr std::array<std::size_t, 6> X_CHECK_CNOT_ORDER = {1, 4, 3, 5, 0, 2};
+
+////////////////////////////////////////////////////////////
+/// @brief Term of B (0 to 2) or A (3 to 5) through which the Z checks act in each of their six CNOT layers.
+////////////////////////////////////////////////////////////
+static constexpr std::array<std::size_t, 6> Z_CHECK_CNOT_ORDER = {3, 5, 0, 1, 2, 4};
 
 ////////////////////////////////////////////////////////////
 /// @brief Converts a size to an Eigen index.
@@ -533,7 +549,8 @@ BivariateBicycleCode::BivariateBicycleCode(const std::string& encodingArgs)
       CheckedIntegerCast<std::uint16_t>(parameters.distance, "BivariateBicycleCode distance");
   codeDistances = {{'X', distance}, {'Z', distance}};
   supportedDecoderIdentifiers = {"BPOSD"};
-  distancePreservingDecoderIdentifiers = {"BPOSD"};
+  // No decoder is listed as distance preserving: errors can spread during a syndrome round, so fewer than d faults can
+  // cause a logical error, and BP-OSD does not guarantee a minimum-weight correction.
 }
 
 std::string BivariateBicycleCode::NormalizeArgumentFormat(const std::string& encodingArgs) {
@@ -635,6 +652,13 @@ Simulator BivariateBicycleCode::EncodeState(
     const std::string& simulatorIdentifier) {
   (void)(noise);
   Simulator encodedState(simulatorIdentifier, encodedQubitCount);
+  // The preparation uses only data qubits, while the circuit body also needs the check qubits.
+  std::vector<QubitCoordinates> qubits;
+  for (std::uint64_t index = 0; index < encodedQubitCount; ++index) {
+    qubits.push_back(
+        {CheckedIntegerCast<std::uint16_t>(index, "BivariateBicycleCode::EncodeState physical qubit index"), 0});
+  }
+  encodedState().RegisterQubits(qubits);
   if (preparationRecord) {
     encodedState().SetExecutionRecord(preparationRecord);
   }
@@ -675,6 +699,290 @@ std::string BivariateBicycleCode::GetCalibrationModelTag() const {
   return std::to_string(HashBivariateBicycleLogicalBasis(logicalBasis));
 }
 
+std::size_t BivariateBicycleCode::GetEffectiveSyndromeRoundCount(const Noise& noise) const {
+  return (noise.localization().RequiresFaultTolerance() ? configuredRounds : 1);
+}
+
+CircuitLayout BivariateBicycleCode::BuildSyndromeRound() const {
+  const std::size_t blockSize = parameters.l * parameters.m;
+  const std::size_t leftData = blockSize;
+  const std::size_t rightData = 2 * blockSize;
+  const auto ToQubit = [](const std::size_t index) -> QubitCoordinates {
+    return {CheckedIntegerCast<std::uint16_t>(index, "BivariateBicycleCode::BuildSyndromeRound qubit index"), 0};
+  };
+  std::vector<QubitCoordinates> xChecks;
+  std::vector<QubitCoordinates> zChecks;
+  for (std::size_t check = 0; check < blockSize; ++check) {
+    xChecks.push_back(ToQubit(check));
+    zChecks.push_back(ToQubit(3 * blockSize + check));
+  }
+
+  CircuitLayout round(X_CHECK_CNOT_ORDER.size() + 2);
+  round[0]["RX"] = xChecks;
+  for (std::size_t step = 0; step < X_CHECK_CNOT_ORDER.size(); ++step) {
+    const std::size_t xTerm = X_CHECK_CNOT_ORDER[step];
+    const bool xUsesLeft = (xTerm < 3);
+    const std::vector<std::size_t>& xNeighbors = (xUsesLeft ? checks.aNeighbors[xTerm] : checks.bNeighbors[xTerm - 3]);
+    std::vector<QubitCoordinates>& xTargets = round[step + 1]["CNOT"];
+    for (std::size_t check = 0; check < blockSize; ++check) {
+      xTargets.push_back(xChecks[check]);
+      xTargets.push_back(ToQubit((xUsesLeft ? leftData : rightData) + xNeighbors[check]));
+    }
+
+    // H_Z = [B^T | A^T], so the neighbor tables of A and B, read backwards, give the Z check of each data qubit.
+    const std::size_t zTerm = Z_CHECK_CNOT_ORDER[step];
+    const bool zUsesLeft = (zTerm < 3);
+    const std::vector<std::size_t>& zNeighbors = (zUsesLeft ? checks.bNeighbors[zTerm] : checks.aNeighbors[zTerm - 3]);
+    std::vector<QubitCoordinates>& zTargets = round[step]["CNOT"];
+    for (std::size_t data = 0; data < blockSize; ++data) {
+      zTargets.push_back(ToQubit((zUsesLeft ? leftData : rightData) + data));
+      zTargets.push_back(zChecks[zNeighbors[data]]);
+    }
+  }
+  round[6]["MZ"] = zChecks;
+  round[7]["MX"] = xChecks;
+  round[7]["RZ"] = zChecks;
+  return round;
+}
+
+void BivariateBicycleCode::RegisterRoundDetectors(const std::size_t round) {
+  const std::size_t blockSize = parameters.l * parameters.m;
+  for (const DetectorFamily family : {DetectorFamily::X_CHECK, DetectorFamily::Z_CHECK}) {
+    const std::size_t firstCheck = ((family == DetectorFamily::X_CHECK) ? 0 : 3 * blockSize);
+    for (std::size_t check = 0; check < blockSize; ++check) {
+      const QubitCoordinates checkQubit = {
+          CheckedIntegerCast<std::uint16_t>(
+              firstCheck + check, "BivariateBicycleCode::RegisterRoundDetectors qubit index"),
+          0};
+      Detector detector{{checkQubit, {static_cast<std::uint64_t>(round)}}};
+      detector.family = family;
+      detectors.push_back(std::move(detector));
+    }
+  }
+}
+
+CircuitLayout BivariateBicycleCode::BuildLogicalReadoutCircuit(const PauliEigenstate& initialization) const {
+  // The reset that ends the last noisy round can fail, so the Z check qubits are reset again without noise.
+  const CircuitLayout syndromeRound = BuildSyndromeRound();
+  CircuitLayout readout = {{{"RZ", syndromeRound.back().at("RZ")}}};
+  readout.insert(readout.end(), syndromeRound.begin(), syndromeRound.end());
+
+  std::vector<std::pair<std::string, std::vector<QubitCoordinates>>> gates;
+  for (const QubitCoordinates& logicalQubit : logicalQubits) {
+    const auto target = initialization.find(logicalQubit);
+    const char axis = ((target == initialization.end()) ? 'Z' : target->second.first);
+    const PauliOperator logical = EncodeObservable({false, {{logicalQubit, axis}}});
+    const QubitCoordinates& parityQubit = logical.second.begin()->first;
+
+    // These gates map the logical operator to Z on the parity qubit. The inverse gates restore the state afterwards.
+    std::vector<std::pair<std::string, std::vector<QubitCoordinates>>> inverseGates;
+    for (const auto& [qubit, letter] : logical.second) {
+      if (letter == 'Y') {
+        gates.push_back({"St", {qubit}});
+        inverseGates.push_back({"S", {qubit}});
+      }
+      if (letter != 'Z') {
+        gates.push_back({"H", {qubit}});
+        inverseGates.push_back({"H", {qubit}});
+      }
+    }
+    for (const auto& [qubit, letter] : logical.second) {
+      (void)(letter);
+      if (qubit != parityQubit) {
+        gates.push_back({"CNOT", {qubit, parityQubit}});
+        inverseGates.push_back({"CNOT", {qubit, parityQubit}});
+      }
+    }
+    gates.push_back({"MZ", {parityQubit}});
+    gates.insert(gates.end(), inverseGates.rbegin(), inverseGates.rend());
+  }
+  const CircuitLayout logicalMeasurements = ScheduleGates(gates);
+  readout.insert(readout.end(), logicalMeasurements.begin(), logicalMeasurements.end());
+  return readout;
+}
+
+void BivariateBicycleCode::EncodeCircuit(Noise& noise) {
+  detectors.clear();
+  encodedCircuit.clear();
+  encodedIdealObservableCircuits.clear();
+
+  // Code-capacity noise acts on the first layer and skips qubits whose first operation is a reset, so that layer idles
+  // the data qubits and resets the Z check qubits. The first operation of the X check qubits is already a reset.
+  const std::size_t blockSize = parameters.l * parameters.m;
+  const CircuitLayout syndromeRound = BuildSyndromeRound();
+  InstructionCycle startingLayer = {{"RZ", syndromeRound.back().at("RZ")}};
+  for (std::size_t index = blockSize; index < 3 * blockSize; ++index) {
+    startingLayer["I"].push_back(
+        {CheckedIntegerCast<std::uint16_t>(index, "BivariateBicycleCode::EncodeCircuit data qubit index"), 0});
+  }
+
+  const std::size_t roundCount = GetEffectiveSyndromeRoundCount(noise);
+  std::size_t nextRound = 0;
+  for (const InstructionCycle& logicalCycle : logicalCircuit) {
+    for (const auto& [operation, qubits] : logicalCycle) {
+      (void)(qubits);
+      if (operation != "I") {
+        throw std::invalid_argument(
+            "BivariateBicycleCode::EncodeCircuit: only the logical operation I is supported, got '" + operation + "'");
+      }
+    }
+    CircuitLayout block = {startingLayer};
+    for (std::size_t round = 0; round < roundCount; ++round) {
+      block.insert(block.end(), syndromeRound.begin(), syndromeRound.end());
+      RegisterRoundDetectors(nextRound++);
+    }
+    encodedCircuit.push_back({std::move(block)});
+  }
+
+  RegisterRoundDetectors(nextRound);
+  for (const auto& [initialization, observableConfigs] : circuitConfigurations) {
+    const CircuitLayout readout = BuildLogicalReadoutCircuit(initialization);
+    for (const auto& [observable, circuitIdentifier] : observableConfigs) {
+      (void)(circuitIdentifier);
+      encodedIdealObservableCircuits.emplace(
+          std::make_pair(initialization, observable), std::vector<std::vector<CircuitLayout>>{{readout}});
+    }
+  }
+}
+
+std::unordered_map<std::string, QubitOutcomes> BivariateBicycleCode::DecodeLogicalRegisters(
+    Decoding& decoding,
+    const Simulator& state,
+    const PauliOperator& observable,
+    const PauliEigenstate& initialization) {
+  const auto correctionsByDecoder =
+      DecodeReadoutContext(decoding, ExtractDetectorFlips(state), initialization, observable);
+  const QubitOutcomes signs = ReadLogicalSigns(state, initialization);
+  std::unordered_map<std::string, QubitOutcomes> registers;
+  for (const auto& [decoderIdentifier, corrections] : correctionsByDecoder) {
+    registers[decoderIdentifier] = ApplyLogicalCorrections(signs, corrections, initialization);
+  }
+  return registers;
+}
+
+QubitOutcomes BivariateBicycleCode::ApplyLogicalCorrections(
+    QubitOutcomes signs,
+    const QubitPauliCorrections& corrections,
+    const PauliEigenstate& initialization) const {
+  for (const auto& [logicalQubit, letters] : corrections) {
+    const auto target = initialization.find(logicalQubit);
+    const char axis = ((target == initialization.end()) ? 'Z' : target->second.first);
+    std::int8_t& sign = signs.at(logicalQubit);
+    for (const char letter : letters) {
+      if (letter != 'I' && letter != axis) {
+        sign = static_cast<std::int8_t>(-sign);
+      }
+    }
+  }
+  return signs;
+}
+
+std::vector<std::vector<std::pair<std::uint64_t, std::int8_t>>> BivariateBicycleCode::GetCheckMeasurements(
+    const Simulator& state) const {
+  const std::size_t blockSize = parameters.l * parameters.m;
+  std::vector<std::vector<std::pair<std::uint64_t, std::int8_t>>> measurements(2 * blockSize);
+  for (const auto& [cycle, outcomes] : state().GetMeasurementRegister()) {
+    for (const auto& [qubit, outcome] : outcomes) {
+      const std::size_t index = qubit.front();
+      // Random outcomes are recorded as +2 or -2, so only the sign is kept.
+      const std::int8_t sign = ((outcome < 0) ? std::int8_t{-1} : std::int8_t{1});
+      if (index < blockSize) {
+        measurements[index].emplace_back(cycle, sign);
+      } else if (index >= 3 * blockSize) {
+        measurements[index - 2 * blockSize].emplace_back(cycle, sign);
+      }
+    }
+  }
+  const std::size_t roundCount = detectors.size() / measurements.size();
+  for (const auto& checkMeasurements : measurements) {
+    if (checkMeasurements.size() != roundCount) {
+      throw std::runtime_error(
+          "BivariateBicycleCode::GetCheckMeasurements: a check has " + std::to_string(checkMeasurements.size()) +
+          " measurements, but " + std::to_string(roundCount) + " rounds are registered");
+    }
+  }
+  return measurements;
+}
+
+std::vector<Detector> BivariateBicycleCode::ExtractDetectorFlips(const Simulator& state) const {
+  const auto measurements = GetCheckMeasurements(state);
+  std::vector<Detector> flips;
+  for (std::size_t index = 0; index < detectors.size(); ++index) {
+    const std::size_t round = index / measurements.size();
+    const auto& checkMeasurements = measurements[index % measurements.size()];
+    const std::int8_t previous = ((round == 0) ? std::int8_t{1} : checkMeasurements[round - 1].second);
+    if (checkMeasurements[round].second != previous) {
+      flips.push_back(detectors[index]);
+    }
+  }
+  return flips;
+}
+
+std::vector<std::pair<FaultOutcome, AffineBit>> BivariateBicycleCode::ExtractSymbolicFaultParities(
+    const Simulator& state,
+    const PauliEigenstate& initialization,
+    const FaultOutcome& reference) const {
+  const auto& analyzed = dynamic_cast<const StabilizerState&>(state());
+  const auto measurements = GetCheckMeasurements(state);
+  std::vector<std::pair<FaultOutcome, AffineBit>> parities;
+  for (std::size_t index = 0; index < detectors.size(); ++index) {
+    const std::size_t round = index / measurements.size();
+    const auto& checkMeasurements = measurements[index % measurements.size()];
+    const Detector& detector = detectors[index];
+    const QubitCoordinates& checkQubit = detector.begin()->first;
+    AffineBit parity = analyzed.RegisteredSymbolicOutcome(checkMeasurements[round].first, checkQubit);
+    if (round > 0) {
+      parity ^= analyzed.RegisteredSymbolicOutcome(checkMeasurements[round - 1].first, checkQubit);
+    }
+    parity.constant = (std::ranges::find(reference.detectors, detector) != reference.detectors.end());
+    FaultOutcome output;
+    output.detectors.push_back(detector);
+    parities.emplace_back(std::move(output), std::move(parity));
+  }
+  for (const QubitCoordinates& logicalQubit : logicalQubits) {
+    const auto target = initialization.find(logicalQubit);
+    const char axis = ((target == initialization.end()) ? 'Z' : target->second.first);
+    AffineBit parity = analyzed.SymbolicPauliSign(EncodeObservable({false, {{logicalQubit, axis}}}));
+    parity.constant = reference.observables.contains(logicalQubit);
+    FaultOutcome output;
+    output.observables[logicalQubit] = {(axis == 'X') ? 'Z' : 'X'};
+    parities.emplace_back(std::move(output), std::move(parity));
+  }
+  return parities;
+}
+
+QubitOutcomes BivariateBicycleCode::ReadLogicalSigns(const Simulator& state, const PauliEigenstate& initialization)
+    const {
+  QubitOutcomes signs;
+  for (const QubitCoordinates& logicalQubit : logicalQubits) {
+    const auto target = initialization.find(logicalQubit);
+    const char axis = ((target == initialization.end()) ? 'Z' : target->second.first);
+    const PauliOperator logical = EncodeObservable({false, {{logicalQubit, axis}}});
+    const double expectation = (logical.first ? -1.0 : 1.0) * state().PeekPauliExpectation(logical);
+    if (std::abs(expectation) < 1.0 - DETERMINISTIC_EXPECTATION_TOLERANCE) {
+      throw std::runtime_error("BivariateBicycleCode::ReadLogicalSigns: a logical operator has no definite sign");
+    }
+    signs[logicalQubit] = ((expectation < 0.0) ? std::int8_t{-1} : std::int8_t{1});
+  }
+  return signs;
+}
+
+QubitPauliCorrections BivariateBicycleCode::ExtractObservableFlips(
+    const Simulator& state,
+    const PauliEigenstate& referenceInitialization) const {
+  const QubitOutcomes signs = ReadLogicalSigns(state, referenceInitialization);
+  QubitPauliCorrections flips;
+  for (const QubitCoordinates& logicalQubit : logicalQubits) {
+    const auto target = referenceInitialization.find(logicalQubit);
+    const auto [axis, plusEigen] =
+        ((target == referenceInitialization.end()) ? std::pair<char, bool>{'Z', true} : target->second);
+    if (signs.at(logicalQubit) != (plusEigen ? 1 : -1)) {
+      flips[logicalQubit] = {(axis == 'X') ? 'Z' : 'X'};
+    }
+  }
+  return flips;
+}
+
 std::unique_ptr<EncodingBase> BivariateBicycleCode::Clone() const {
   return std::make_unique<BivariateBicycleCode>(*this);
 }
@@ -687,23 +995,16 @@ std::unordered_map<std::string, double> BivariateBicycleCode::DecodeObservableEx
   throw std::logic_error("BivariateBicycleCode::DecodeObservableExpectations: only fidelity readout is supported");
 }
 
-// The methods below only make the class linkable until their bodies are written.
-void BivariateBicycleCode::EncodeCircuit(Noise&) {
-  throw std::logic_error("BivariateBicycleCode::EncodeCircuit: not implemented yet");
+FidelityPredictor BivariateBicycleCode::GetFidelityPredictor(
+    const std::string& args,
+    const FidelityFitRequest& request) {
+  FidelityFitRequest bounded = request;
+  bounded.tailFidelity = GetLargeFaultFidelity(args);
+  return GetBoundedStretchedFidelityPredictor(bounded);
 }
 
-std::unordered_map<std::string, QubitOutcomes> BivariateBicycleCode::DecodeLogicalRegisters(
-    Decoding&,
-    const Simulator&,
-    const PauliOperator&,
-    const PauliEigenstate&) {
-  throw std::logic_error("BivariateBicycleCode::DecodeLogicalRegisters: not implemented yet");
-}
-
-std::vector<Detector> BivariateBicycleCode::ExtractDetectorFlips(const Simulator&) const {
-  throw std::logic_error("BivariateBicycleCode::ExtractDetectorFlips: not implemented yet");
-}
-
-QubitPauliCorrections BivariateBicycleCode::ExtractObservableFlips(const Simulator&, const PauliEigenstate&) const {
-  throw std::logic_error("BivariateBicycleCode::ExtractObservableFlips: not implemented yet");
+double BivariateBicycleCode::GetLargeFaultFidelity(const std::string& args) {
+  const BivariateBicycleParameters parameters = ParseEncodingArguments(args).first;
+  const std::size_t logicalQubitCount = BuildBivariateBicycleCheckMatrices(parameters).logicalQubitCount;
+  return std::exp2(-static_cast<double>(logicalQubitCount));
 }

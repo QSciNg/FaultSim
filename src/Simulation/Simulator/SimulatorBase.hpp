@@ -258,6 +258,12 @@ class SimulatorBase {
     /// @class PreparedCircuit
     /// @brief Executable circuit shared as immutable data after preparation.
     ///
+    /// Running a CircuitLayout directly looks up every qubit coordinate and gate label each time.
+    /// Preparation to PreparedCircuit resolves coordinates to simulator IDs, and common gate labels to their
+    /// implementations, once, so that repeated trials can reuse the result. Because the stored IDs
+    /// are only meaningful under the mapping they were resolved against, a prepared circuit runs only
+    /// on simulators with the same backend type and the same IDs for its required coordinates.
+    ///
     /// Created by PrepareCircuit and shared across compatible simulators. Owns all
     /// instruction storage independently of the source layouts and preparation simulator;
     /// contains no quantum state, random number generator (RNG), or sampled faults.

@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ErrorCorrectionCodeBase.hpp"
@@ -494,7 +495,8 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     /// @brief Encodes the logical circuit, its detectors and the ideal readout circuits.
     ///
     /// Each logical cycle is encoded once for the block that all logical qubits share. It starts with one layer that
-    /// idles the data qubits and resets the Z check qubits, followed by the syndrome rounds.
+    /// idles the data qubits and resets the Z check qubits, followed by the syndrome rounds. The ideal readout adds one
+    /// round of detectors.
     ///
     /// @param noise Noise object whose localization selects the round count.
     /// @throws std::invalid_argument If the logical circuit contains an operation other than I.
@@ -527,6 +529,7 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     /// @param observable Requested logical observable; always empty for this encoding.
     /// @param initialization Logical preparation, which sets the readout axes.
     /// @return Corrected logical signs keyed by decoder.
+    /// @throws std::runtime_error If a check measurement is missing or a logical readout is not deterministic.
     ////////////////////////////////////////////////////////////
     std::unordered_map<std::string, QubitOutcomes> DecodeLogicalRegisters(
         Decoding& decoding,
@@ -602,6 +605,35 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
         const override;
 
     ////////////////////////////////////////////////////////////
+    /// @brief Calibrates each fault with one simulation that tracks random measurement results as variables.
+    ///
+    /// The reset of an X check qubit has a random result that no detector depends on. Without this, calibration
+    /// repeats the simulation of each fault for every such result.
+    ///
+    /// @return True.
+    ////////////////////////////////////////////////////////////
+    bool UsesSymbolicFaultCalibration() const override {
+      return true;
+    }
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Expresses every detector and logical flip as a parity of random measurement results.
+    ///
+    /// Follows the definitions of ExtractDetectorFlips() and ExtractObservableFlips().
+    ///
+    /// @param state State after the ideal readout circuit, simulated with outcome analysis.
+    /// @param initialization Logical preparation, which sets the readout axes.
+    /// @param reference Detectors and logical flips of this simulation, which set the constant terms.
+    /// @return One entry per registered detector, then one per logical qubit.
+    /// @throws std::runtime_error If a check qubit does not have one measurement per registered round.
+    /// @throws std::logic_error If outcome analysis is disabled or a logical readout is not deterministic.
+    ////////////////////////////////////////////////////////////
+    std::vector<std::pair<FaultOutcome, AffineBit>> ExtractSymbolicFaultParities(
+        const Simulator& state,
+        const PauliEigenstate& initialization,
+        const FaultOutcome& reference) const override;
+
+    ////////////////////////////////////////////////////////////
     /// @brief Flips the logical signs whose readout axis anticommutes with a correction.
     ///
     /// @param signs Logical signs before correction.
@@ -614,6 +646,29 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
         const QubitPauliCorrections& corrections,
         const PauliEigenstate& initialization) const;
 
+    ////////////////////////////////////////////////////////////
+    /// @brief Builds the eight-layer syndrome round of Bravyi et al. 2024.
+    ///
+    /// Each check qubit is reset, coupled to its six data qubits with one CNOT per layer, and measured. X check qubits
+    /// are reset in layer 0, use layers 1 to 6 and are measured in layer 7. Z check qubits use layers 0 to 5, are
+    /// measured in layer 6 and are reset for the next round in layer 7, so they must be in |0> at the start.
+    ///
+    /// @return Physical circuit that measures every check once; idle qubits are not listed.
+    ////////////////////////////////////////////////////////////
+    CircuitLayout BuildSyndromeRound() const;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Registers the detectors of one syndrome round: one per check, X checks first.
+    ///
+    /// Assumes that the round measures every check exactly once, as in BuildSyndromeRound(). A detector is identified by
+    /// its check qubit and round, and fires when the check differs from the round before. Rounds must be registered in
+    /// order, because ExtractDetectorFlips() and GetCheckMeasurements() finds the round and check of a detector 
+    /// from its position.
+    ///
+    /// @param round Zero-based syndrome round index; the round in the ideal readout follows the last noisy one.
+    ////////////////////////////////////////////////////////////
+    void RegisterRoundDetectors(std::size_t round);
+
   private:
     ////////////////////////////////////////////////////////////
     /// @brief Returns the configured rounds for fault-tolerant localization, else one.
@@ -624,23 +679,7 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     std::size_t GetEffectiveSyndromeRoundCount(const Noise& noise) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Builds the eight-layer syndrome round of Bravyi et al. 2024.
-    ///
-    /// The Z check qubits must be in |0> at the start; the last layer resets them for the next round.
-    ///
-    /// @return Physical circuit that measures every check once.
-    ////////////////////////////////////////////////////////////
-    CircuitLayout BuildSyndromeRound() const;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Registers one detector per check for a round, X checks first.
-    ///
-    /// @param round Zero-based round index; the ideal readout round follows the last noisy one.
-    ////////////////////////////////////////////////////////////
-    void RegisterRoundDetectors(std::size_t round);
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Builds the gates that prepare logical Pauli eigenstates from the all-zero state.
+    /// @brief Builds the physical gates that prepare logical Pauli eigenstates from the all-zero state.
     ///
     /// The usual method measures the checks of a product state, which projects it onto the code space with random check
     /// signs. This circuit instead directly encodes the state in which every check is +1 using Clifford gates:
@@ -661,12 +700,25 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     CircuitLayout BuildStatePreparationCircuit(const PauliEigenstate& initialization) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Builds one syndrome round followed by a joint measurement of each logical operator.
+    /// @brief Builds the ideal readout: one syndrome round and a joint measurement of each logical operator.
+    ///
+    /// Resets the Z check qubits first, so that a failed reset in the last noisy round does not affect the readout.
+    /// Each logical operator is measured on one of its data qubits, because a further measurement of a check qubit
+    /// would be mistaken for a syndrome round.
     ///
     /// @param initialization Logical preparation, which sets the readout axes.
     /// @return Physical ideal readout circuit.
     ////////////////////////////////////////////////////////////
     CircuitLayout BuildLogicalReadoutCircuit(const PauliEigenstate& initialization) const;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Collects the recorded measurements of every check qubit in order of time.
+    ///
+    /// @param state State after the ideal readout circuit.
+    /// @return Cycle and sign of each measurement, by check and round; X checks first, as in RegisterRoundDetectors().
+    /// @throws std::runtime_error If a check qubit does not have one measurement per registered round.
+    ////////////////////////////////////////////////////////////
+    std::vector<std::vector<std::pair<std::uint64_t, std::int8_t>>> GetCheckMeasurements(const Simulator& state) const;
 
     ////////////////////////////////////////////////////////////
     /// @brief Reads the sign of every logical qubit in its preparation axis.

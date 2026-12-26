@@ -75,6 +75,8 @@ Encoding::Encoding(const std::string& encodingScheme) {
     encodingBase = std::make_unique<FourTwoTwoCode>(encodingArgs);
   } else if (encodingType == "RepetitionCode") {
     encodingBase = std::make_unique<RepetitionCode>(encodingArgs);
+  } else if (encodingType == "BivariateBicycleCode") {
+    encodingBase = std::make_unique<BivariateBicycleCode>(encodingArgs);
   } else if (encodingType == "CliNR") {
     encodingBase = std::make_unique<CliNR>(encodingArgs);
   } else if (encodingType == "None") {
@@ -93,6 +95,8 @@ std::string Encoding::ConstructEncodingIdentifier(const std::string& encodingSch
     encodingArgs = FourTwoTwoCode::NormalizeArgumentFormat(encodingArgs);
   } else if (encodingType == "RepetitionCode") {
     encodingArgs = RepetitionCode::NormalizeArgumentFormat(encodingArgs);
+  } else if (encodingType == "BivariateBicycleCode") {
+    encodingArgs = BivariateBicycleCode::NormalizeArgumentFormat(encodingArgs);
   } else if (encodingType == "CliNR") {
     encodingArgs = CliNR::NormalizeArgumentFormat(encodingArgs);
   } else if (encodingType == "None") {
@@ -131,7 +135,9 @@ bool Encoding::CheckRejectionSupport(const std::string& encodingScheme) {
 
 double Encoding::GetLargeFaultFidelity(const std::string& encodingScheme) {
   const auto [encodingType, encodingArgs] = ParseParameterizedIdentifier(encodingScheme);
-  (void)(encodingArgs);
+  if (encodingType == "BivariateBicycleCode") {
+    return BivariateBicycleCode::GetLargeFaultFidelity(encodingArgs);
+  }
   return (encodingType == "None" || encodingType == "CliNR") ? 0.0 : 0.5;
 }
 
@@ -277,6 +283,9 @@ FidelityPredictor Encoding::GetFidelityPredictor(const std::string& encodingSche
   if (type == "RepetitionCode") {
     return RepetitionCode::GetFidelityPredictor(args, request);
   }
+  if (type == "BivariateBicycleCode") {
+    return BivariateBicycleCode::GetFidelityPredictor(args, request);
+  }
   if (type == "FourTwoTwoCode") {
     return FourTwoTwoCode::GetFidelityPredictor(args, request);
   }
@@ -287,8 +296,8 @@ bool Encoding::UsesBoundedStretchedModel(const std::string& encodingScheme) {
   const auto [type, args] = ParseParameterizedIdentifier(ConstructEncodingIdentifier(encodingScheme));
   (void)args;
   return (
-      type == "None" || type == "CliNR" || type == "RepetitionCode" || type == "SteaneCode" ||
-      type == "RotatedSurfaceCode");
+      type == "None" || type == "CliNR" || type == "BivariateBicycleCode" || type == "RepetitionCode" ||
+      type == "SteaneCode" || type == "RotatedSurfaceCode");
 }
 
 bool Encoding::UsesSignedAcceptanceProjection(const std::string& encodingScheme) {
