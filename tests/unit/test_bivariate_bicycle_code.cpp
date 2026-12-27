@@ -1899,6 +1899,31 @@ TEST(BivariateBicycleCodeTest, CorrectionsFlipAnticommutingAxes) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief Applies logical corrections to a state as physical logical operators.
+///
+/// @param code Encoding that defines the logical operators.
+/// @param state State to correct.
+/// @param corrections Logical Pauli letters by logical qubit; I is skipped.
+////////////////////////////////////////////////////////////
+static void ApplyPhysicalCorrections(
+    const BivariateBicycleCodeTestAccess& code,
+    Simulator& state,
+    const QubitPauliCorrections& corrections) {
+  for (const auto& [logicalQubit, letters] : corrections) {
+    for (const char letter : letters) {
+      if (letter == 'I') {
+        continue;
+      }
+      InstructionCycle physicalCorrection;
+      for (const auto& [qubit, pauli] : code.EncodeObservable({false, {{logicalQubit, letter}}}).second) {
+        physicalCorrection[std::string(1, pauli)].push_back(qubit);
+      }
+      state().Evolve({physicalCorrection});
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Correcting the signs in software gives the signs measured after applying the corrections to the state.
 ///
 /// The physical logical operators act between the syndrome rounds and the readout. Across all shifts, each logical
@@ -1942,17 +1967,8 @@ TEST_P(BivariateBicyclePresetTest, CorrectionsMatchPhysicalLogicalOperators) {
         const QubitCoordinates logicalQubit = {static_cast<std::uint16_t>(index), 0};
         const std::string& letters = letterChoices[(index + letterShift) % letterChoices.size()];
         corrections[logicalQubit] = {letters.begin(), letters.end()};
-        for (const char letter : letters) {
-          if (letter == 'I') {
-            continue;
-          }
-          InstructionCycle physicalCorrection;
-          for (const auto& [qubit, pauli] : code.EncodeObservable({false, {{logicalQubit, letter}}}).second) {
-            physicalCorrection[std::string(1, pauli)].push_back(qubit);
-          }
-          corrected().Evolve({physicalCorrection});
-        }
       }
+      ApplyPhysicalCorrections(code, corrected, corrections);
       const QubitOutcomes measured = MeasureSigns(corrected);
       EXPECT_NE(measured, signs);
       EXPECT_EQ(code.ApplyLogicalCorrections(signs, corrections, initialization), measured);
@@ -2036,6 +2052,102 @@ TEST(BivariateBicycleCodeTest, DecoderCorrectionRestoresLogicalSign) {
     expected[{index, 0}] = 1;
   }
   EXPECT_EQ(code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization).at("MWPM"), expected);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Decoding gives the signs measured after applying the decoder's corrections to the state.
+///
+/// The decoders know three faults: errors on two Z checks and one X check, before these are measured. The logical flips
+/// assigned to them are arbitrary, because the comparison holds for any correction, right or wrong. When the first two
+/// faults occur together and k = 12, some qubit of each readout axis receives no correction, X, Z, and both.
+////////////////////////////////////////////////////////////
+TEST_P(BivariateBicyclePresetTest, DecodedSignsMatchPhysicalCorrections) {
+  const std::size_t k = GetParam().logicalQubitCount;
+  const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(GetParam().name);
+  const std::size_t blockSize = parameters.l * parameters.m;
+  PauliEigenstate initialization;
+  QubitOutcomes preparedSigns;
+  std::array<QubitPauliCorrections, 3> logicalFlips;
+  for (std::size_t index = 0; index < k; ++index) {
+    const QubitCoordinates logicalQubit = {static_cast<std::uint16_t>(index), 0};
+    const bool plusEigen = (index % 4 < 2);
+    initialization[logicalQubit] = {"XYZ"[index % 3], plusEigen};
+    preparedSigns[logicalQubit] = (plusEigen ? std::int8_t{1} : std::int8_t{-1});
+    if ((index / 3) % 2 == 1) {
+      logicalFlips[0][logicalQubit] = {'X'};
+    }
+    if (index / 6 == 1) {
+      logicalFlips[1][logicalQubit] = {'Z'};
+    }
+    if (index % 2 == 0) {
+      logicalFlips[2][logicalQubit] = {'X'};
+    }
+  }
+  Noise noise = MakeTestNoise();
+  BivariateBicycleCodeTestAccess code(GetParam().name + "|2");
+  InitializeMemory(code, initialization, k, noise);
+  const Simulator prepared = code.EncodeState(initialization, noise, "StabilizerState");
+  const CircuitLayout& body = code.GetEncodedCircuit().front().front();
+  const CircuitLayout& readout = code.encodedIdealObservableCircuits.at({initialization, {false, {}}}).front().front();
+
+  // After this layer, Z checks are about to be measured, and a Z error on an X check no longer spreads.
+  constexpr std::size_t errorLayer = 6;
+  const std::array<std::pair<std::string, std::size_t>, 3> errors = {
+      {{"X", 3 * blockSize + 7}, {"Z", 4}, {"X", 3 * blockSize + 20}}};
+  std::vector<FaultEvent> faults;
+  for (std::size_t index = 0; index < errors.size(); ++index) {
+    const auto& [pauli, qubit] = errors[index];
+    const std::vector<Detector> fired =
+        code.ExtractDetectorFlips(RunWithError(code, prepared, initialization, errorLayer, pauli, qubit));
+    ASSERT_EQ(fired.size(), 2U);
+    FaultEvent fault;
+    fault.faultOperationType = pauli;
+    fault.circuitLocation = {errorLayer, "I", {{static_cast<std::uint16_t>(qubit), 0}}};
+    fault.outcomes.push_back({0.1, fired, logicalFlips[index]});
+    faults.push_back(std::move(fault));
+  }
+  Decoding decoding({"MWPM"});
+  decoding.Initialize(faults, noise);
+
+  // Each bit of the mask selects one of the faults.
+  for (std::size_t mask = 1; mask < (std::size_t{1} << errors.size()); ++mask) {
+    SCOPED_TRACE("fault mask " + std::to_string(mask));
+    InstructionCycle errorCycle;
+    for (std::size_t index = 0; index < errors.size(); ++index) {
+      if (((mask >> index) & 1) != 0) {
+        errorCycle[errors[index].first].push_back({static_cast<std::uint16_t>(errors[index].second), 0});
+      }
+    }
+    const auto split = body.begin() + static_cast<std::ptrdiff_t>(errorLayer) + 1;
+    Simulator beforeReadout = prepared;
+    beforeReadout().Evolve(CircuitLayout(body.begin(), split));
+    beforeReadout().Evolve(CircuitLayout{errorCycle});
+    beforeReadout().Evolve(CircuitLayout(split, body.end()));
+
+    Simulator uncorrected = beforeReadout;
+    uncorrected().Evolve(readout);
+    const std::vector<Detector> fired = code.ExtractDetectorFlips(uncorrected);
+    const auto correctionsByDecoder = decoding.Decode(fired);
+    const auto registers = code.DecodeLogicalRegisters(decoding, uncorrected, {false, {}}, initialization);
+    ASSERT_EQ(registers.size(), decoding.GetDecoderIdentifiers().size());
+    for (const std::string& decoder : decoding.GetDecoderIdentifiers()) {
+      SCOPED_TRACE(decoder);
+      Simulator corrected = beforeReadout;
+      ApplyPhysicalCorrections(code, corrected, correctionsByDecoder.at(decoder));
+      corrected().Evolve(readout);
+      // Logical operators commute with the checks, so decoding this state would apply the correction again. The signs
+      // are therefore read without a decoder.
+      EXPECT_EQ(code.ExtractDetectorFlips(corrected), fired);
+      QubitOutcomes measured = preparedSigns;
+      for (const auto& [logicalQubit, letters] : code.ExtractObservableFlips(corrected, initialization)) {
+        (void)(letters);
+        measured[logicalQubit] = static_cast<std::int8_t>(-measured[logicalQubit]);
+      }
+      // The errors flip no logical sign themselves, so any difference comes from the correction.
+      EXPECT_NE(measured, preparedSigns);
+      EXPECT_EQ(registers.at(decoder), measured);
+    }
+  }
 }
 
 ////////////////////////////////////////////////////////////
