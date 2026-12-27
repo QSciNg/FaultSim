@@ -427,6 +427,7 @@ FaultSim builds on these libraries:
 - **Eigen3** for linear algebra
 - **TBB** for parallel execution
 - **PyMatching** and **Stim** for matching decoding
+- **ldpc** for belief propagation with ordered statistics decoding (BP-OSD)
 - **QuEST** (Quantum Exact Simulation Toolkit) for state-vector and density-matrix simulation
 - **SCIP** (Solving Constraint Integer Programs), **SoPlex**, **SCS** (Splitting Conic Solver), **NLopt** and
   **COIN-OR CLP/CoinUtils** for optimization

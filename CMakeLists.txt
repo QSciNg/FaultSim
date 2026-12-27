@@ -374,6 +374,18 @@ if(DEFINED pymatching_BINARY_DIR)
   set_property(DIRECTORY "${pymatching_BINARY_DIR}" PROPERTY TEST_INCLUDE_FILES "")
 endif()
 
+# ldpc is header-only and has no release tags in its repository, so it is pinned to a commit, which a shallow clone
+# cannot fetch. SYSTEM mutes the warnings of its headers.
+set(BUILD_LDPC_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  ldpc
+  GIT_REPOSITORY https://github.com/qec-codes/ldpc.git
+  GIT_TAG d3429964cd4ffe1abfc041c6ec8b8425cb174f40
+  SYSTEM
+  EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(ldpc)
+
 function(faultsim_silence_external_target tgt)
   if(NOT TARGET "${tgt}")
     return()
@@ -539,6 +551,7 @@ target_link_libraries(FaultSimLib
     ${FAULTSIM_PKG_DEPS}
   PRIVATE
     ${ALL_LIBRARIES}
+    ldpc
 )
 
 target_compile_options(FaultSimLib PRIVATE
