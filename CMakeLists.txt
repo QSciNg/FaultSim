@@ -502,6 +502,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     "${CMAKE_SOURCE_DIR}/src/Simulation/Visualization/Visualization.cpp"
     "${CMAKE_SOURCE_DIR}/src/Simulation/Visualization/VisualizationHelpers.cpp"
     "${CMAKE_SOURCE_DIR}/src/Simulation/Visualization/CircuitVisualization.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Simulation/Decoding/BPOSD.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Simulation/Decoding/DecoderFaultProbabilities.cpp"
     "${CMAKE_SOURCE_DIR}/src/Simulation/Decoding/MWPM.cpp"
     "${CMAKE_SOURCE_DIR}/src/Simulation/Experiment/Experiment.cpp"
     "${CMAKE_SOURCE_DIR}/src/Simulation/Experiment/ExperimentHelpers.cpp"
