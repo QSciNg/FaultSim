@@ -44,11 +44,6 @@
 #include <unordered_set>
 #include <vector>
 
-////////////////////////////////////////////////////////////
-/// @brief Largest difference between the probabilities recorded for one label/branch state at one location.
-////////////////////////////////////////////////////////////
-static constexpr double MWPM_DUPLICATE_STATE_PROBABILITY_TOLERANCE = 1e-15;
-
 std::uint64_t TopologyChecksum(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
@@ -421,7 +416,7 @@ void MWPM::BuildTopologyFromFaultEvents(const std::vector<FaultEvent>& faultEven
         throw std::invalid_argument(
             "MWPM::BuildTopologyFromFaultEvents: fault outcome probability must be finite and in [0, 1].");
       }
-      MWPMColumnDescriptor descriptor;
+      DecoderColumnDescriptor descriptor;
       descriptor.circuitLocation = faultEvent.circuitLocation;
       descriptor.operationLabel = faultEvent.faultOperationType;
       descriptor.branchId = outcome.branchId;
@@ -888,7 +883,7 @@ void MWPM::PopulateCorrelationMetadata(
   };
   std::map<std::string, std::map<std::string, LocationState>> statesByLocation;
   for (std::size_t column = 0; column < columnDescriptors.size(); ++column) {
-    const MWPMColumnDescriptor& descriptor = columnDescriptors[column];
+    const DecoderColumnDescriptor& descriptor = columnDescriptors[column];
     if (descriptor.syntheticBoundary) {
       continue;
     }
@@ -898,7 +893,7 @@ void MWPM::PopulateCorrelationMetadata(
     const double probability = columnProbabilities[column];
     if (state.probability == 0.0) {
       state.probability = probability;
-    } else if (std::abs(state.probability - probability) > MWPM_DUPLICATE_STATE_PROBABILITY_TOLERANCE) {
+    } else if (std::abs(state.probability - probability) > DECODER_DUPLICATE_STATE_PROBABILITY_TOLERANCE) {
       throw std::runtime_error(
           "MWPM::PopulateCorrelationMetadata: duplicate outcome identity has conflicting probabilities.");
     }
@@ -1028,7 +1023,7 @@ std::vector<double> MWPM::ComputeEdgeProbabilities(const std::vector<double>& co
   std::for_each(std::execution::par, edgeIndices.begin(), edgeIndices.end(), [&](const std::size_t edgeIndex) {
     try {
       probabilities[edgeIndex] =
-          MergeEquivalentColumnProbabilities(edgeSpecs[edgeIndex].columns, columnProbabilities, columnDescriptors);
+          MergeDecoderColumnProbabilities(edgeSpecs[edgeIndex].columns, columnProbabilities, columnDescriptors);
     } catch (...) {
       edgeErrors[edgeIndex] = std::current_exception();
     }
@@ -1055,7 +1050,8 @@ std::vector<double> MWPM::ComputeEdgeWeights(const std::vector<double>& mergedEd
 }
 
 void MWPM::ComputeWeights(const Noise& noise) {
-  const MWPMFaultProbabilityContext probabilityContext = BuildFaultProbabilityContext(noise);
+  const DecoderFaultProbabilityContext probabilityContext =
+      BuildDecoderFaultProbabilities(noise, faultModelMode, columnDescriptors);
   if (!probabilityContext.topologyCoversActiveLocalization) {
     throw std::runtime_error(
         "MWPM::ComputeWeights: decoder topology does not cover the active localized fault events.");
@@ -1064,7 +1060,8 @@ void MWPM::ComputeWeights(const Noise& noise) {
   effectiveColumnProbabilities.assign(columnDescriptors.size(), 0.0);
 
   auto ResolveColumn = [&](const std::size_t column) {
-    effectiveColumnProbabilities[column] = ResolveColumnProbability(columnDescriptors[column], probabilityContext);
+    effectiveColumnProbabilities[column] =
+        ResolveDecoderColumnProbability(columnDescriptors[column], probabilityContext);
   };
 
   if (cacheEnabled) {
@@ -1108,82 +1105,6 @@ void MWPM::ComputeWeights(const Noise& noise) {
   edgeWeights = ComputeEdgeWeights(edgeProbabilities);
 }
 
-double MWPM::ResolveColumnProbability(
-    const MWPMColumnDescriptor& descriptor,
-    const MWPMFaultProbabilityContext& probabilityContext) const {
-  if (descriptor.syntheticBoundary) {
-    return descriptor.outcomeProbability;
-  }
-  const std::string eventKey = DecoderFaultEventKey(descriptor.circuitLocation, descriptor.operationLabel);
-  const auto probabilityIt = probabilityContext.operationProbabilities.find(eventKey);
-
-  if (probabilityIt == probabilityContext.operationProbabilities.end()) {
-    return 0.0;
-  }
-
-  return probabilityIt->second * descriptor.outcomeProbability;
-}
-
-MWPMFaultProbabilityContext MWPM::BuildFaultProbabilityContext(const Noise& noise) const {
-  MWPMFaultProbabilityContext context;
-  context.topologyCoversActiveLocalization = true;
-  const auto& localizedSchedule = noise.localization().GetEncodedLocalizedSchedule();
-  const auto& localizedMultipliers = noise.localization().GetEncodedLocalizedMultipliers();
-  if (localizedSchedule.size() != localizedMultipliers.size()) {
-    throw std::runtime_error("MWPM::BuildFaultProbabilityContext: localized schedule/multiplier size mismatch.");
-  }
-
-  std::unordered_set<std::string> topologyEventKeys;
-  topologyEventKeys.reserve(columnDescriptors.size());
-  for (const MWPMColumnDescriptor& descriptor : columnDescriptors) {
-    topologyEventKeys.insert(DecoderFaultEventKey(descriptor.circuitLocation, descriptor.operationLabel));
-  }
-
-  const double noiseParameter =
-      ((faultModelMode == DecoderFaultModelMode::ADAPTIVE) ? ActiveNoiseParameter(noise)
-                                                           : std::get<0>(noise.localization().GetNoiseParameter()));
-  for (std::size_t siteIndex = 0; siteIndex < localizedSchedule.size(); ++siteIndex) {
-    const auto& [circuitLocation, channelIndex] = localizedSchedule[siteIndex];
-    const double configuredPhysicalMetricValue = localizedMultipliers[siteIndex];
-    const double effectivePhysicalMetricValue =
-        (noise.RelativePhysicalMetricValues() ? (configuredPhysicalMetricValue * noiseParameter)
-                                              : configuredPhysicalMetricValue);
-    const int channelQubitArity = DecoderFaultChannelArity(noise, circuitLocation);
-    if (faultModelMode != DecoderFaultModelMode::ADAPTIVE) {
-      context.operationProbabilities[DecoderFaultEventKey(circuitLocation, "UniformEffects")] +=
-          DecoderUniformMixtureParameter(
-              faultModelMode, channelQubitArity, effectivePhysicalMetricValue, noise.GetPhysicalMetric());
-      continue;
-    }
-    const auto& channel = noise.GetChannel(channelIndex);
-    const double channelInfidelity =
-        channel().ResolveChannelInfidelity(effectivePhysicalMetricValue, channelQubitArity, noise.GetPhysicalMetric());
-    const auto& physicalDistribution = channel().GetSamplingDistribution(
-        channelInfidelity, channelQubitArity, noise.GetDecompositionApproximationTolerance());
-
-    for (const auto& [operationLabel, probability] : physicalDistribution) {
-      if (!std::isfinite(probability) || probability < 0.0 || probability > 1.0) {
-        throw std::invalid_argument(
-            "MWPM::BuildFaultProbabilityContext: active fault probability must be finite and in [0, 1].");
-      }
-      if (operationLabel == "I" || probability == 0.0) {
-        continue;
-      }
-      context.operationProbabilities[DecoderFaultEventKey(circuitLocation, operationLabel)] += probability;
-    }
-  }
-
-  for (const auto& [faultEventKey, probability] : context.operationProbabilities) {
-    (void)probability;
-    if (!topologyEventKeys.contains(faultEventKey)) {
-      context.topologyCoversActiveLocalization = false;
-      break;
-    }
-  }
-
-  return context;
-}
-
 bool MWPM::TopologyCoversLocalization(const Noise& noise) const {
   const auto& localizedSchedule = noise.localization().GetEncodedLocalizedSchedule();
   const auto& localizedMultipliers = noise.localization().GetEncodedLocalizedMultipliers();
@@ -1193,11 +1114,11 @@ bool MWPM::TopologyCoversLocalization(const Noise& noise) const {
 
   std::unordered_set<std::string> topologyEventKeys;
   topologyEventKeys.reserve(columnDescriptors.size());
-  for (const MWPMColumnDescriptor& descriptor : columnDescriptors) {
+  for (const DecoderColumnDescriptor& descriptor : columnDescriptors) {
     topologyEventKeys.insert(DecoderFaultEventKey(descriptor.circuitLocation, descriptor.operationLabel));
   }
 
-  const double noiseParameter = ActiveNoiseParameter(noise);
+  const double noiseParameter = ActiveDecoderNoiseParameter(noise);
   for (std::size_t siteIndex = 0; siteIndex < localizedSchedule.size(); ++siteIndex) {
     const auto& [circuitLocation, channelIndex] = localizedSchedule[siteIndex];
     if (faultModelMode != DecoderFaultModelMode::ADAPTIVE) {
@@ -1320,7 +1241,7 @@ std::uint64_t MWPM::LoadTopology(const std::filesystem::path& topologyPath, cons
   logicalObservableMatrix.reserve(columnCount);
   detectorRowsByColumn.reserve(columnCount);
   for (std::uint64_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-    MWPMColumnDescriptor descriptor;
+    DecoderColumnDescriptor descriptor;
     descriptor.circuitLocation = ReadBinaryCircuitLocation(file, topologyPath);
     descriptor.operationLabel = ReadBinaryString(file, topologyPath);
     descriptor.branchId = ReadBinaryPod<std::uint64_t>(file, topologyPath);
@@ -1422,7 +1343,7 @@ std::uint64_t MWPM::SaveTopology(const std::filesystem::path& topologyPath) cons
 
   WriteBinaryPod(file, static_cast<std::uint64_t>(columnDescriptors.size()));
   for (std::size_t column = 0; column < columnDescriptors.size(); ++column) {
-    const MWPMColumnDescriptor& descriptor = columnDescriptors[column];
+    const DecoderColumnDescriptor& descriptor = columnDescriptors[column];
     WriteBinaryCircuitLocation(file, descriptor.circuitLocation);
     WriteBinaryString(file, descriptor.operationLabel);
     WriteBinaryPod(file, descriptor.branchId);
@@ -1539,43 +1460,6 @@ double MWPM::ProbabilityToWeight(double probability) {
   const double clampedProbability =
       std::clamp(probability, std::numeric_limits<double>::epsilon(), 1.0 - std::numeric_limits<double>::epsilon());
   return std::log((1.0 - clampedProbability) / clampedProbability);
-}
-
-double MWPM::MergeEquivalentColumnProbabilities(
-    const std::vector<std::size_t>& columns,
-    const std::vector<double>& columnProbabilities,
-    const std::vector<MWPMColumnDescriptor>& descriptors) {
-  std::map<std::string, std::map<std::string, double>> stateProbabilitiesByLocation;
-  for (const std::size_t column : columns) {
-    if (column >= columnProbabilities.size() || column >= descriptors.size()) {
-      throw std::out_of_range("MWPM::MergeEquivalentColumnProbabilities: column index out of range.");
-    }
-    const double probability = columnProbabilities[column];
-    if (!std::isfinite(probability) || probability < 0.0 || probability > 1.0) {
-      throw std::invalid_argument(
-          "MWPM::MergeEquivalentColumnProbabilities: probability must be finite and in [0, 1].");
-    }
-    const MWPMColumnDescriptor& descriptor = descriptors[column];
-    const std::string locationKey = DecoderCircuitLocationKey(descriptor.circuitLocation);
-    const std::string stateKey = descriptor.operationLabel + "|" + std::to_string(descriptor.branchId);
-    auto [stateIt, inserted] = stateProbabilitiesByLocation[locationKey].emplace(stateKey, probability);
-    if (!inserted && std::abs(stateIt->second - probability) > MWPM_DUPLICATE_STATE_PROBABILITY_TOLERANCE) {
-      throw std::runtime_error(
-          "MWPM::MergeEquivalentColumnProbabilities: duplicate outcome identity has conflicting probabilities.");
-    }
-  }
-
-  double parityBias = 1.0;
-  for (const auto& [locationKey, stateProbabilities] : stateProbabilitiesByLocation) {
-    (void)locationKey;
-    double localProbability = 0.0;
-    for (const auto& [stateKey, stateProbability] : stateProbabilities) {
-      (void)stateKey;
-      localProbability += stateProbability;
-    }
-    parityBias *= 1.0 - (2.0 * std::clamp(localProbability, 0.0, 1.0));
-  }
-  return std::clamp((1.0 - parityBias) / 2.0, 0.0, 1.0);
 }
 
 std::vector<std::pair<std::uint64_t, std::uint64_t>> MWPM::PairMultiDetectorOutcome(
@@ -1706,13 +1590,4 @@ std::string MWPM::BuildTopologyContextKey(
   }
   return BuildMWPMTopologyCacheContextKey(
       encoding, noise, circuitIdentifier, PauliEigenstate{}, PauliOperator{false, {}}, faultModelMode);
-}
-
-double MWPM::ActiveNoiseParameter(const Noise& noise) {
-  auto [noiseParameter, faultCount] = noise.localization().GetNoiseParameter();
-  (void)faultCount;
-  if (noiseParameter <= 0.0) {
-    noiseParameter = std::get<1>(noise.GetChannelInfidelityRange());
-  }
-  return noiseParameter;
 }

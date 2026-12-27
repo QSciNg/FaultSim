@@ -41,45 +41,10 @@
 
 #include "DecoderBase.hpp"
 #include "DecoderFaultModel.hpp"
+#include "DecoderFaultProbabilities.hpp"
 
 class Encoding;
 class EncodingBase;
-
-////////////////////////////////////////////////////////////
-/// @struct MWPMColumnDescriptor
-/// @brief Compact decoder-column metadata needed to refresh MWPM weights.
-///
-/// A column represents one decoder-relevant fault outcome.  It intentionally
-/// keeps only the fault identity and outcome multiplier needed to resolve a
-/// current noise-dependent probability. Detector and observable incidences are
-/// retained separately as sparse topology; the decoder does not own the input outcomes.
-////////////////////////////////////////////////////////////
-struct MWPMColumnDescriptor {
-    ////////////////////////////////////////////////////////////
-    /// @brief Circuit location where the parent fault event is inserted.
-    ////////////////////////////////////////////////////////////
-    CircuitLocation circuitLocation;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Non-identity channel operation label for the parent fault event.
-    ////////////////////////////////////////////////////////////
-    std::string operationLabel;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Conditioned outcome identifier local to the parent event's preparation/readout context.
-    ////////////////////////////////////////////////////////////
-    std::uint64_t branchId = 0;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Conditional probability of this outcome within its parent event.
-    ////////////////////////////////////////////////////////////
-    double outcomeProbability = 1.0;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Whether this column is an artificial boundary-support helper, copied from the event's @c synthetic flag.
-    ////////////////////////////////////////////////////////////
-    bool syntheticBoundary = false;
-};
 
 ////////////////////////////////////////////////////////////
 /// @struct MWPMEdgeSpec
@@ -115,26 +80,6 @@ struct MWPMEdgeSpec {
     /// @brief Decoder-column ids represented by this merged graph edge.
     ////////////////////////////////////////////////////////////
     std::vector<std::size_t> columns;
-};
-
-////////////////////////////////////////////////////////////
-/// @struct MWPMFaultProbabilityContext
-/// @brief Per-noise lookup table used while refreshing column probabilities.
-///
-/// The context is built from the active @c Noise localization schedule.  It
-/// records the current probability of each localized fault operation, keyed by
-/// circuit location plus operation label.
-////////////////////////////////////////////////////////////
-struct MWPMFaultProbabilityContext {
-    ////////////////////////////////////////////////////////////
-    /// @brief Current parent-event probability keyed by location and operation.
-    ////////////////////////////////////////////////////////////
-    std::unordered_map<std::string, double> operationProbabilities;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Whether cached topology contains every active localized event.
-    ////////////////////////////////////////////////////////////
-    bool topologyCoversActiveLocalization = false;
 };
 
 ////////////////////////////////////////////////////////////
@@ -430,7 +375,7 @@ class MWPM : public DecoderBase {
     ////////////////////////////////////////////////////////////
     /// @brief Merges column probabilities into the probability that each graph edge fires.
     ///
-    /// Each edge is merged by MergeEquivalentColumnProbabilities. Edges are independent and run with
+    /// Each edge is merged by MergeDecoderColumnProbabilities. Edges are independent and run with
     /// std::execution::par; worker exceptions are rethrown after the loop.
     ///
     /// @param columnProbabilities Probabilities aligned with decoder columns.
@@ -502,37 +447,6 @@ class MWPM : public DecoderBase {
     /// @throws std::runtime_error If the topology does not cover the active localized fault events.
     ////////////////////////////////////////////////////////////
     void ComputeWeights(const Noise& noise);
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Resolves the current effective probability for one decoder column.
-    ///
-    /// The parent fault-event probability is read from @p probabilityContext
-    /// using the descriptor's location and operation label, then multiplied by
-    /// the descriptor's conditional outcome probability. An absent event receives
-    /// zero. A synthetic boundary column always receives its own outcome probability,
-    /// whatever operation label it carries.
-    ///
-    /// @param descriptor Compact column metadata.
-    /// @param probabilityContext Current localized fault probability lookup.
-    /// @return Current probability assigned to the decoder column.
-    ////////////////////////////////////////////////////////////
-    double ResolveColumnProbability(
-        const MWPMColumnDescriptor& descriptor,
-        const MWPMFaultProbabilityContext& probabilityContext) const;
-
-    ////////////////////////////////////////////////////////////
-    /// @brief Builds current fault-operation probability lookup from @p noise.
-    ///
-    /// Adaptive mode keys each site's configured sampling distribution by operation label; for signed
-    /// decompositions these are proposal probabilities, not a completely positive trace-preserving fault model.
-    /// Uniform modes give each site its uniform mixture parameter under the UniformEffects label.
-    ///
-    /// @param noise Active noise model whose localization schedule is initialized.
-    /// @return Lookup used by @c ResolveColumnProbability.
-    /// @throws std::invalid_argument If a sampling probability is nonfinite or outside [0, 1].
-    /// @throws std::runtime_error If the localized schedule and its multipliers differ in size.
-    ////////////////////////////////////////////////////////////
-    MWPMFaultProbabilityContext BuildFaultProbabilityContext(const Noise& noise) const;
 
     ////////////////////////////////////////////////////////////
     /// @brief Checks whether cached topology includes all active localized faults.
@@ -695,28 +609,6 @@ class MWPM : public DecoderBase {
     static double ProbabilityToWeight(double probability);
 
     ////////////////////////////////////////////////////////////
-    /// @brief Combines probabilities for decoder columns sharing one edge class.
-    ///
-    /// Probabilities of alternative labels and branches at one physical location are summed.
-    /// Independent locations are then combined as odd-parity mechanisms using
-    /// @f$p_{\mathrm{odd}}=(1-\prod_i(1-2p_i))/2@f$.
-    /// Duplicate label/branch states are counted once and must agree within 1e-15.
-    /// Each summed location probability and the final result are clipped to [0, 1].
-    ///
-    /// @param columns Column indices represented by the merged edge.
-    /// @param columnProbabilities Current probability for each decoder column.
-    /// @param descriptors Compact metadata aligned with @p columnProbabilities.
-    /// @return Effective probability for the merged edge class.
-    /// @throws std::out_of_range If a column lies outside @p columnProbabilities or @p descriptors.
-    /// @throws std::invalid_argument If a column probability is not finite and in [0, 1].
-    /// @throws std::runtime_error If one label/branch state carries conflicting probabilities.
-    ////////////////////////////////////////////////////////////
-    static double MergeEquivalentColumnProbabilities(
-        const std::vector<std::size_t>& columns,
-        const std::vector<double>& columnProbabilities,
-        const std::vector<MWPMColumnDescriptor>& descriptors);
-
-    ////////////////////////////////////////////////////////////
     /// @brief Returns a representative detector coordinate/cycle component.
     ///
     /// @param detector Structured detector identity.
@@ -778,14 +670,6 @@ class MWPM : public DecoderBase {
         const std::string& circuitIdentifier) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Returns the active scalar noise parameter used for decoder probabilities.
-    ///
-    /// @param noise Noise model whose active parameter is read.
-    /// @return Current positive parameter, or the configured upper range endpoint otherwise.
-    ////////////////////////////////////////////////////////////
-    static double ActiveNoiseParameter(const Noise& noise);
-
-    ////////////////////////////////////////////////////////////
     /// @brief Sentinel node id used to represent PyMatching boundary edges.
     ////////////////////////////////////////////////////////////
     static constexpr std::uint64_t BOUNDARY_NODE = std::numeric_limits<std::uint64_t>::max();
@@ -833,7 +717,7 @@ class MWPM : public DecoderBase {
     ////////////////////////////////////////////////////////////
     /// @brief Compact per-column metadata used for later noise reweighting.
     ////////////////////////////////////////////////////////////
-    std::vector<MWPMColumnDescriptor> columnDescriptors;
+    std::vector<DecoderColumnDescriptor> columnDescriptors;
 
     ////////////////////////////////////////////////////////////
     /// @brief Cacheable graph topology, aligned with @c edgeWeights.
