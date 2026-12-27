@@ -935,18 +935,24 @@ std::vector<std::int8_t> StabilizerState::ApplyStimMeasurement(
     }
 
     std::pair<bool, StimPauliString> measurement{false, StimPauliString(0)};
-    switch (gate) {
-      case stim::GateType::M:
-        measurement = state.measure_kickback_z(stim::GateTarget{target});
-        break;
-      case stim::GateType::MX:
-        measurement = state.measure_kickback_x(stim::GateTarget{target});
-        break;
-      case stim::GateType::MY:
-        measurement = state.measure_kickback_y(stim::GateTarget{target});
-        break;
-      default:
-        throw std::invalid_argument("StabilizerState::ApplyStimMeasurement : unsupported Stim measurement gate");
+    if (peekOutcome != 0) {
+      // A deterministic measurement leaves the state unchanged, so skip Stim's costly transposes of the tableau.
+      measurement.first = (peekOutcome < 0);
+      state.measurement_record.record_result(measurement.first);
+    } else {
+      switch (gate) {
+        case stim::GateType::M:
+          measurement = state.measure_kickback_z(stim::GateTarget{target});
+          break;
+        case stim::GateType::MX:
+          measurement = state.measure_kickback_x(stim::GateTarget{target});
+          break;
+        case stim::GateType::MY:
+          measurement = state.measure_kickback_y(stim::GateTarget{target});
+          break;
+        default:
+          throw std::invalid_argument("StabilizerState::ApplyStimMeasurement : unsupported Stim measurement gate");
+      }
     }
 
     bool measuredOne = measurement.first;

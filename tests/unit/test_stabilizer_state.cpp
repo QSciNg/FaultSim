@@ -10,6 +10,7 @@
 ////////////////////////////////////////////////////////////
 
 #include <Simulation/Numerics/Statistics.hpp>
+#include <Simulation/Simulator/OutcomeAnalysis.hpp>
 #include <Simulation/Simulator/StabilizerState.hpp>
 #include <Simulation/Utility/Utility.hpp>
 
@@ -26,6 +27,7 @@
 #include <stabilizer_test_helpers.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 ////////////////////////////////////////////////////////////
@@ -287,6 +289,137 @@ TEST(StabilizerStateBatchTest, ResetBatchPreservesGHZPartnerDistribution) {
     negative += (state.MZ({2})[0] < 0);
   }
   EXPECT_NEAR(double(negative) / 2048, 0.5, SAMPLED_FRACTION_TOLERANCE);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Forced and analyzed measurements agree with ordinary ones on random Clifford circuits.
+///
+/// Runs each circuit three times: ordinarily, with the ordinary outcomes forced, and with outcome analysis on random
+/// outcomes of its own. Resets are measurements followed by a Pauli flip in the ordinary run, so that their outcomes are
+/// known.
+///
+/// Verifies: the forced run gives the same outcomes, with the same ones random, and the same final state; the analyzed
+/// run's expressions give the ordinary outcomes once its random decisions are replaced by the ordinary ones; and the
+/// circuits produce deterministic outcomes of both signs in every basis.
+////////////////////////////////////////////////////////////
+TEST(StabilizerStateBatchTest, ForcedAndAnalyzedMeasurementsMatchOrdinaryOnes) {
+  struct Step {
+      std::size_t operation;
+      std::uint64_t first;
+      std::uint64_t second;
+  };
+  constexpr std::size_t qubitCount = 6;
+  constexpr std::size_t stepCount = 80;
+  using Measurement = std::vector<std::int8_t> (StabilizerState::*)(const std::vector<std::uint64_t>&);
+  const std::array<Measurement, 3> measurements = {&StabilizerState::MZ, &StabilizerState::MX, &StabilizerState::MY};
+  const std::array<TestStabilizerStateBatchedGate, 3> resets = {
+      &StabilizerState::RZ, &StabilizerState::RX, &StabilizerState::RY};
+  const std::array<TestStabilizerStateBatchedGate, 3> flips = {
+      &StabilizerState::X, &StabilizerState::Z, &StabilizerState::X};
+
+  std::set<std::pair<std::size_t, std::int8_t>> deterministicOutcomes;
+  std::mt19937_64 engine(5);
+  for (std::uint64_t circuit = 0; circuit < 40; ++circuit) {
+    SCOPED_TRACE(circuit);
+    std::vector<Step> steps;
+    for (std::size_t step = 0; step < stepCount; ++step) {
+      const std::uint64_t first = DrawIndex(engine, qubitCount);
+      const std::uint64_t second = (first + 1 + DrawIndex(engine, qubitCount - 1)) % qubitCount;
+      steps.push_back({DrawIndex(engine, 10), first, second});
+    }
+
+    // Operations 0 to 3 are gates, 4 to 6 measure two qubits, and 7 to 9 reset one, each in the order Z, X, Y.
+    const auto ApplyGate = [](StabilizerState& state, const Step& step) {
+      if (step.operation == 0) {
+        state.H({step.first});
+      } else if (step.operation == 1) {
+        state.S({step.first});
+      } else {
+        state.CNOT({step.first, step.second});
+      }
+    };
+
+    StabilizerState ordinary(qubitCount, std::mt19937(circuit));
+    std::vector<std::int8_t> outcomes;
+    std::vector<std::int8_t> forcedSigns;
+    for (const Step& step : steps) {
+      if (step.operation < 4) {
+        ApplyGate(ordinary, step);
+        continue;
+      }
+      const std::size_t basis = (step.operation - 4) % 3;
+      const bool isReset = (step.operation >= 7);
+      const std::vector<std::uint64_t> targets =
+          (isReset ? std::vector<std::uint64_t>{step.first} : std::vector<std::uint64_t>{step.first, step.second});
+      for (const std::int8_t outcome : (ordinary.*measurements[basis])(targets)) {
+        outcomes.push_back(outcome);
+        if (std::abs(outcome) == 2) {
+          forcedSigns.push_back((outcome < 0) ? std::int8_t{-1} : std::int8_t{1});
+        } else {
+          deterministicOutcomes.emplace(basis, outcome);
+        }
+      }
+      if (isReset && outcomes.back() < 0) {
+        (ordinary.*flips[basis])(targets);
+      }
+    }
+
+    const auto RunWithResets = [&](StabilizerState& state) {
+      for (const Step& step : steps) {
+        if (step.operation < 4) {
+          ApplyGate(state, step);
+        } else if (step.operation < 7) {
+          (void)(state.*measurements[step.operation - 4])({step.first, step.second});
+        } else {
+          (state.*resets[step.operation - 7])({step.first});
+        }
+      }
+    };
+
+    // Analysis makes a forced reset collapse in its own basis, as the ordinary run does.
+    StabilizerState forced(qubitCount, std::mt19937(circuit + 1000));
+    forced.EnableOutcomeAnalysis();
+    forced.BeginConditionedMeasurements(forcedSigns);
+    RunWithResets(forced);
+    const std::vector<SimulatorBase::MeasurementResult> results = forced.EndConditionedMeasurements();
+    ASSERT_EQ(results.size(), outcomes.size());
+    for (std::size_t index = 0; index < outcomes.size(); ++index) {
+      EXPECT_EQ(results[index].measurementEigenvalue < 0, outcomes[index] < 0) << "Measurement " << index;
+      EXPECT_EQ(results[index].branchDecisionIndex.has_value(), std::abs(outcomes[index]) == 2)
+          << "Measurement " << index;
+    }
+    EXPECT_EQ(
+        StabilizerTestCoordinateState(forced).GetStabilizerGenerators(),
+        StabilizerTestCoordinateState(ordinary).GetStabilizerGenerators());
+
+    StabilizerState analyzed(qubitCount, std::mt19937(circuit + 2000));
+    analyzed.EnableOutcomeAnalysis();
+    RunWithResets(analyzed);
+    const std::vector<AffineBit>& expressions = analyzed.GetOutcomeAnalysis()->outcomes;
+    ASSERT_EQ(expressions.size(), outcomes.size());
+    std::vector<bool> decisions;
+    for (std::size_t index = 0; index < outcomes.size(); ++index) {
+      const bool isRandom = (std::abs(outcomes[index]) == 2);
+      const bool ordinarySign = (outcomes[index] < 0);
+      // The variable of a new random decision is still missing here, so its value is whatever sign remains.
+      bool sign = expressions[index].constant;
+      for (std::size_t variable = 0; variable < decisions.size(); ++variable) {
+        const std::size_t word = variable / 64;
+        if (word < expressions[index].coefficients.size() &&
+            ((expressions[index].coefficients[word] >> (variable % 64)) & 1U) != 0U) {
+          sign ^= decisions[variable];
+        }
+      }
+      if (isRandom) {
+        EXPECT_EQ(expressions[index].Pivot(), decisions.size()) << "Measurement " << index;
+        decisions.push_back(sign != ordinarySign);
+      } else {
+        EXPECT_EQ(sign, ordinarySign) << "Measurement " << index;
+      }
+    }
+    EXPECT_EQ(analyzed.GetOutcomeAnalysis()->variables, decisions.size());
+  }
+  EXPECT_EQ(deterministicOutcomes.size(), 6U);
 }
 
 ////////////////////////////////////////////////////////////

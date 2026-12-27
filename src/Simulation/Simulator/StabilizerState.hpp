@@ -707,7 +707,8 @@ class StabilizerState : public SimulatorBase {
     /// targets retain sequential semantics. Ordinary Z batches share one tableau transpose
     /// when collapse is needed; each collapse determines its own random/deterministic status.
     /// Other measurements peek each target first. Unforced ones use native measurement gates unless
-    /// outcome analysis is active; requested branches and analyzed measurements use kickback measurements.
+    /// outcome analysis is active; requested branches and analyzed measurements use kickback measurements, or only record
+    /// the result when it is deterministic.
     /// Conditioned sessions and outcome analysis always take this per-target path.
     ///
     /// @param gate Stim measurement gate (@c M, @c MX, or @c MY).
