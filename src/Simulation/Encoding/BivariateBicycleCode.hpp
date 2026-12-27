@@ -250,8 +250,8 @@ struct BivariateBicycleLogicalBasis {
 ////////////////////////////////////////////////////////////
 /// @brief Reads code parameters from text.
 ///
-/// The text is either the number of data qubits of a preset (72, 90, 108, 144 or 288) or `l|m|A|B|d`. A and B are sums
-/// of three terms, each `1`, `x<i>`, `y<j>` or `x<i>y<j>`, where an omitted exponent is one: `12|6|x3+y+y2|y3+x+x2|12`.
+/// The text is either the number of data qubits of a preset (18, 72, 90, 108, 144 or 288) or `l|m|A|B|d`. A and B are
+/// sums of three terms, each `1`, `x<i>`, `y<j>` or `x<i>y<j>`, where an omitted exponent is one: `12|6|x3+y+y2|y3+x+x2|12`.
 /// Exponents are reduced modulo l and m, and terms keep their order. Whitespace is ignored.
 ///
 /// @param text Text to read.
@@ -285,7 +285,7 @@ void ValidateBivariateBicycleParameters(const BivariateBicycleParameters& parame
 ///
 /// Polynomials are specified in column-vector form, with a 1 at a given index representing
 /// a monomial in the polynomial with a value given by the index.
-/// Matrices are found by assembling the matrix row by row with the monomial form instead of the 
+/// Matrices are found by assembling the matrix row by row with the monomial form instead of the
 /// direct x = S_l otimes I_m and y = I_l otimes S_m form described in Bravyi et al. 2024.
 ///
 /// @param polynomial Coefficients, of length l m.
@@ -427,7 +427,7 @@ std::uint64_t HashBivariateBicycleLogicalBasis(const BivariateBicycleLogicalBasi
 /// @class BivariateBicycleCode
 /// @brief Encoding of k logical qubits in one bivariate bicycle code block.
 ///
-/// Configured as `BivariateBicycleCode(n)` for a preset n of 72, 90, 108, 144 or 288, or as
+/// Configured as `BivariateBicycleCode(n)` for a preset n of 18, 72, 90, 108, 144 or 288, or as
 /// `BivariateBicycleCode(l|m|A|B|d)`. An optional last field, as in `BivariateBicycleCode(144|6)`, sets the syndrome
 /// round count, which defaults to d. Supports memory circuits on all k logical qubits with ideal logical preparation
 /// and readout.

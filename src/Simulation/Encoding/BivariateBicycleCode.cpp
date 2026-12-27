@@ -28,9 +28,13 @@
 #include <utility>
 
 ////////////////////////////////////////////////////////////
-/// @brief Preset codes of Bravyi et al. 2024; the term order matches the order as given in Table 3.
+/// @brief Preset codes; the [[18, 4, 4]] code is from Wang et al. 2025 (arXiv:2505.09684), the others are from Bravyi et
+/// al. 2024.
+///
+/// The terms keep the order of the tables in these papers.
 ////////////////////////////////////////////////////////////
-static const std::array<BivariateBicycleParameters, 5> BIVARIATE_BICYCLE_PRESETS = {{
+static const std::array<BivariateBicycleParameters, 6> BIVARIATE_BICYCLE_PRESETS = {{
+    {3, 3, {{{1, 0}, {0, 0}, {0, 2}}}, {{{0, 1}, {0, 0}, {2, 0}}}, 4},  // [[18, 4, 4]]
     {6, 6, {{{3, 0}, {0, 1}, {0, 2}}}, {{{0, 3}, {1, 0}, {2, 0}}}, 6},  // [[72, 12, 6]]
     {15, 3, {{{9, 0}, {0, 1}, {0, 2}}}, {{{0, 0}, {2, 0}, {7, 0}}}, 10},  // [[90, 8, 10]]
     {9, 6, {{{3, 0}, {0, 1}, {0, 2}}}, {{{0, 3}, {1, 0}, {2, 0}}}, 10},  // [[108, 8, 10]]

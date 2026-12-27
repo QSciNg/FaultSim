@@ -44,6 +44,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -340,12 +341,13 @@ TEST_P(BivariateBicyclePresetTest, HasReproducibleBasis) {
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief Runs the preset tests on all five presets.
+/// @brief Runs the preset tests on all six presets.
 ////////////////////////////////////////////////////////////
 INSTANTIATE_TEST_SUITE_P(
     Presets,
     BivariateBicyclePresetTest,
     testing::Values(
+        BivariateBicyclePresetCase{"18", 4, 4, "3|3|x1+1+y2|y1+1+x2|4", 0x8972bb8a9b966319ULL},
         BivariateBicyclePresetCase{"72", 12, 6, "6|6|x3+y1+y2|y3+x1+x2|6", 0x7ba8b1471d9aa845ULL},
         BivariateBicyclePresetCase{"90", 8, 10, "15|3|x9+y1+y2|1+x2+x7|10", 0x3e578c4a32f2db9dULL},
         BivariateBicyclePresetCase{"108", 8, 10, "9|6|x3+y1+y2|y3+x1+x2|10", 0x189398f339208551ULL},
@@ -753,7 +755,9 @@ static void ExpectLogicalEigenstate(
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief Every preset prepares all six uniform Pauli eigenstates and a state that mixes them.
+/// @brief Every preset prepares all six uniform Pauli eigenstates and states that mix them.
+///
+/// One mixed state holds all six eigenstates if there are enough logical qubits. Otherwise two states share them.
 ////////////////////////////////////////////////////////////
 TEST_P(BivariateBicyclePresetTest, PreparesLogicalPauliEigenstates) {
   const BivariateBicycleParameters parameters = ParseBivariateBicycleParameters(GetParam().name);
@@ -762,15 +766,16 @@ TEST_P(BivariateBicyclePresetTest, PreparesLogicalPauliEigenstates) {
   const std::size_t k = GetParam().logicalQubitCount;
 
   std::vector<PauliEigenstate> initializations;
-  PauliEigenstate mixed;
+  std::vector<PauliEigenstate> mixed((k < 6) ? 2 : 1);
+  ASSERT_GE(k * mixed.size(), 6U);
   for (const char axis : {'X', 'Y', 'Z'}) {
     for (const bool plusEigen : {true, false}) {
       const std::size_t index = initializations.size();
       initializations.push_back(MakeUniformEigenstate(k, axis, plusEigen));
-      mixed[{static_cast<std::uint16_t>(index), 0}] = {axis, plusEigen};
+      mixed[index / k][{static_cast<std::uint16_t>(index % k), 0}] = {axis, plusEigen};
     }
   }
-  initializations.push_back(mixed);
+  initializations.insert(initializations.end(), mixed.begin(), mixed.end());
 
   Noise noise = MakeTestNoise();
   BivariateBicycleCodeTestAccess code(GetParam().name);
@@ -1598,7 +1603,7 @@ static DetectorLabels GetFiredDetectors(
 ////////////////////////////////////////////////////////////
 /// @brief A data error between rounds fires the checks in its columns of Hx and Hz, once, in the next round.
 ///
-/// Covers every data qubit of the smallest preset and a sample for the others, before each round and the readout.
+/// Covers every data qubit of the two smallest presets and a sample for the others, before each round and the readout.
 ////////////////////////////////////////////////////////////
 TEST_P(BivariateBicyclePresetTest, DataErrorsFireTheirChecksOnce) {
   const BivariateBicycleCheckMatrices checks =
@@ -1608,7 +1613,7 @@ TEST_P(BivariateBicyclePresetTest, DataErrorsFireTheirChecksOnce) {
   BivariateBicycleCodeTestAccess code(GetParam().name + "|2");
   InitializeMemory(code, {}, GetParam().logicalQubitCount, noise);
   const Simulator prepared = code.EncodeState({}, noise, "StabilizerState");
-  const std::size_t step = ((GetParam().name == "72") ? 1 : blockSize / 4 + 1);
+  const std::size_t step = ((blockSize <= 36) ? 1 : blockSize / 4 + 1);
   for (std::size_t round = 0; round <= 2; ++round) {
     for (std::size_t column = 0; column < 2 * blockSize; column += step) {
       DetectorLabels expected;
@@ -1959,6 +1964,7 @@ TEST_P(BivariateBicyclePresetTest, CorrectionsMatchPhysicalLogicalOperators) {
     const QubitOutcomes signs = MeasureSigns(body);
     ASSERT_EQ(signs.size(), k);
 
+    std::size_t changedCount = 0;
     for (std::size_t letterShift = 0; letterShift < letterChoices.size(); ++letterShift) {
       SCOPED_TRACE("axis shift " + std::to_string(axisShift) + ", letter shift " + std::to_string(letterShift));
       QubitPauliCorrections corrections;
@@ -1970,9 +1976,11 @@ TEST_P(BivariateBicyclePresetTest, CorrectionsMatchPhysicalLogicalOperators) {
       }
       ApplyPhysicalCorrections(code, corrected, corrections);
       const QubitOutcomes measured = MeasureSigns(corrected);
-      EXPECT_NE(measured, signs);
+      changedCount += ((measured != signs) ? 1 : 0);
       EXPECT_EQ(code.ApplyLogicalCorrections(signs, corrections, initialization), measured);
     }
+    // With few logical qubits, some shifts give every qubit a correction that keeps its sign.
+    EXPECT_GE(changedCount, (k < 6) ? 1U : letterChoices.size());
   }
 }
 
@@ -2068,15 +2076,17 @@ TEST_P(BivariateBicyclePresetTest, DecodedSignsMatchPhysicalCorrections) {
   PauliEigenstate initialization;
   QubitOutcomes preparedSigns;
   std::array<QubitPauliCorrections, 3> logicalFlips;
+  // The pattern for larger codes would leave some faults without effect on the signs of so few qubits.
+  const bool isSmall = (k < 6);
   for (std::size_t index = 0; index < k; ++index) {
     const QubitCoordinates logicalQubit = {static_cast<std::uint16_t>(index), 0};
     const bool plusEigen = (index % 4 < 2);
     initialization[logicalQubit] = {"XYZ"[index % 3], plusEigen};
     preparedSigns[logicalQubit] = (plusEigen ? std::int8_t{1} : std::int8_t{-1});
-    if ((index / 3) % 2 == 1) {
+    if (isSmall ? (index == 1) : ((index / 3) % 2 == 1)) {
       logicalFlips[0][logicalQubit] = {'X'};
     }
-    if (index / 6 == 1) {
+    if (isSmall ? (index == 0) : (index / 6 == 1)) {
       logicalFlips[1][logicalQubit] = {'Z'};
     }
     if (index % 2 == 0) {
@@ -2093,7 +2103,7 @@ TEST_P(BivariateBicyclePresetTest, DecodedSignsMatchPhysicalCorrections) {
   // After this layer, Z checks are about to be measured, and a Z error on an X check no longer spreads.
   constexpr std::size_t errorLayer = 6;
   const std::array<std::pair<std::string, std::size_t>, 3> errors = {
-      {{"X", 3 * blockSize + 7}, {"Z", 4}, {"X", 3 * blockSize + 20}}};
+      {{"X", 3 * blockSize + 7}, {"Z", 4}, {"X", 3 * blockSize + 20 % blockSize}}};
   std::vector<FaultEvent> faults;
   for (std::size_t index = 0; index < errors.size(); ++index) {
     const auto& [pauli, qubit] = errors[index];
@@ -2323,18 +2333,19 @@ TEST(BivariateBicycleCodeTest, SymbolicCalibrationMatchesRepeatedSimulation) {
 /// @brief Single faults that fire the same detectors flip the same logical qubits.
 ///
 /// A fault that fires no detector flips none. Otherwise no decoder could correct every single fault. Covers all
-/// circuit-level faults for logical |0> and |+>.
+/// circuit-level faults of the two smallest presets for logical |0> and |+>.
 ////////////////////////////////////////////////////////////
 TEST(BivariateBicycleCodeTest, SingleFaultsAreDistinguishable) {
-  for (const char axis : {'Z', 'X'}) {
-    SCOPED_TRACE(std::string("logical ") + axis);
-    const PauliEigenstate initialization = MakeUniformEigenstate(12, axis, true);
+  for (const auto& [name, logicalQubitCount, axis] : std::vector<std::tuple<std::string, std::size_t, char>>{
+           {"18|1", 4, 'Z'}, {"18|1", 4, 'X'}, {"72|1", 12, 'Z'}, {"72|1", 12, 'X'}}) {
+    SCOPED_TRACE(name + ", logical " + axis);
+    const PauliEigenstate initialization = MakeUniformEigenstate(logicalQubitCount, axis, true);
     Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
-    Encoding encoding("BivariateBicycleCode(72|1)");
-    InitializeMemory(dynamic_cast<BivariateBicycleCode&>(encoding()), initialization, 12, noise);
+    Encoding encoding("BivariateBicycleCode(" + name + ")");
+    InitializeMemory(dynamic_cast<BivariateBicycleCode&>(encoding()), initialization, logicalQubitCount, noise);
     noise.localization().Initialize(encoding, noise);
-    BivariateBicycleCodeTestAccess code("72|1");
-    InitializeMemory(code, initialization, 12, noise);
+    BivariateBicycleCodeTestAccess code(name);
+    InitializeMemory(code, initialization, logicalQubitCount, noise);
     const std::vector<FaultEvent> events =
         code.ComputeFaultOutcomes(noise, initialization, {false, {}}, DecoderFaultModelMode::ADAPTIVE);
     std::size_t expectedCount = 0;
