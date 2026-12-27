@@ -585,11 +585,13 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     ////////////////////////////////////////////////////////////
     /// @brief Lists the checks whose measured sign differs from the previous round.
     ///
-    /// The first round is compared with +1.
+    /// The first round has no round before it and is compared with +1 instead.
     ///
     /// @param state State after the ideal readout circuit.
     /// @return Fired detector identities.
     /// @throws std::runtime_error If a check qubit does not have one measurement per registered round.
+    /// @pre The run started from an ideal logical state, in which every check is +1, as EncodeState() prepares.
+    ///      Otherwise, checks that start at -1 fire in the first round without a fault.
     ////////////////////////////////////////////////////////////
     std::vector<Detector> ExtractDetectorFlips(const Simulator& state) const override;
 
@@ -636,10 +638,17 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     ////////////////////////////////////////////////////////////
     /// @brief Flips the logical signs whose readout axis anticommutes with a correction.
     ///
+    /// The corrected signs are found through commutation relations, rather than by applying the corrections to the
+    /// simulated circuit and measuring the logical operators again. Both give the same signs, because a logical Pauli
+    /// correction only flips the sign of each measured logical operator that anticommutes with it.
+    ///
+    /// A sign flips once for each correction letter that is neither I nor the readout axis, so two such letters cancel.
+    ///
     /// @param signs Logical signs before correction.
     /// @param corrections Logical Pauli corrections of one decoder.
-    /// @param initialization Logical preparation, which sets the readout axes.
+    /// @param initialization Logical preparation, which sets the readout axes; omitted logical qubits are read in Z.
     /// @return Corrected logical signs.
+    /// @throws std::out_of_range If a corrected qubit has no entry in @p signs.
     ////////////////////////////////////////////////////////////
     QubitOutcomes ApplyLogicalCorrections(
         QubitOutcomes signs,
@@ -662,8 +671,8 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     ///
     /// Assumes that the round measures every check exactly once, as in BuildSyndromeRound(). A detector is identified by
     /// its check qubit and round, and fires when the check differs from the round before. Rounds must be registered in
-    /// order, because ExtractDetectorFlips() and GetCheckMeasurements() finds the round and check of a detector 
-    /// from its position.
+    /// order, because ExtractDetectorFlips() and ExtractSymbolicFaultParities() find the round and check of a
+    /// detector from its position.
     ///
     /// @param round Zero-based syndrome round index; the round in the ideal readout follows the last noisy one.
     ////////////////////////////////////////////////////////////
@@ -700,7 +709,7 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     CircuitLayout BuildStatePreparationCircuit(const PauliEigenstate& initialization) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Builds the ideal readout: one syndrome round and a joint measurement of each logical operator.
+    /// @brief Builds the ideal readout: one noiseless syndrome round and a joint measurement of each logical operator.
     ///
     /// Resets the Z check qubits first, so that a failed reset in the last noisy round does not affect the readout.
     /// Each logical operator is measured on one of its data qubits, because a further measurement of a check qubit
@@ -712,10 +721,18 @@ class BivariateBicycleCode : public ErrorCorrectionCodeBase {
     CircuitLayout BuildLogicalReadoutCircuit(const PauliEigenstate& initialization) const;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Collects the recorded measurements of every check qubit in order of time.
+    /// @brief Collects the syndrome measurements of a run, grouped by check qubit.
+    ///
+    /// The result has one entry per check qubit: first the l m X checks, then the l m Z checks, in the order of
+    /// RegisterRoundDetectors(). Each entry lists that qubit's measurements in order of time, one per syndrome round,
+    /// ending with the round of the ideal readout. Thus result[check][round] is a pair of:
+    ///   - the circuit cycle in which the check qubit was measured, which identifies the measurement in the
+    ///     register, and
+    ///   - the sign of the outcome, +1 or -1, without the simulator's distinction between random and deterministic
+    ///     outcomes.
     ///
     /// @param state State after the ideal readout circuit.
-    /// @return Cycle and sign of each measurement, by check and round; X checks first, as in RegisterRoundDetectors().
+    /// @return Cycle and sign of each measurement, indexed by check qubit and then by round.
     /// @throws std::runtime_error If a check qubit does not have one measurement per registered round.
     ////////////////////////////////////////////////////////////
     std::vector<std::vector<std::pair<std::uint64_t, std::int8_t>>> GetCheckMeasurements(const Simulator& state) const;
