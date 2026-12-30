@@ -130,7 +130,10 @@ Localizations:
 - **`GateLevel`**: noise on gates, optionally including state preparation and measurement (SPAM)
 - **`CodeCapacity`**: noise on the data qubits at the start of each encoded segment
 - **`Phenomenological`**: noise only in the first circuit cycle
-- **`LocalizationFile`**: noise rules for each gate type, read from a JavaScript Object Notation (JSON) file
+- **`LocalizationFile`**: noise rules for each gate type, read from a JavaScript Object Notation (JSON) file in
+  `Configs/Noise`. Set `"requiresFaultTolerance": true` in the file to repeat the noisy syndrome rounds of a code;
+  otherwise most codes run one round. `BravyiCircuitLevel.json` has the error rates of
+  [Bravyi et al. 2024](https://arxiv.org/abs/2308.07915)
 
 ### Decoders
 

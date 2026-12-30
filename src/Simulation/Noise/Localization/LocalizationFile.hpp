@@ -108,6 +108,8 @@ class LocalizationFile : public LocalizationBase {
     /// otherwise the gate uses its lowest-sequence rule's channel and weight directly.
     /// Optional useTwoQubitChannels defaults to USE_TWO_QUBIT_CHANNELS and
     /// relativePhysicalMetricValues defaults to true.
+    /// Optional requiresFaultTolerance defaults to false. Error-correcting codes repeat their noisy syndrome rounds
+    /// only when it is true. A file with noisy measurements normally needs it, as CircuitLevel and GateLevel do.
     ///
     /// A single rule for a gate may omit sequence, and gaps between sequence values are harmless; JSON order never
     /// matters. With relativePhysicalMetricValues true, each channelInfidelity multiplies the swept reference

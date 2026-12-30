@@ -1,0 +1,18 @@
+{
+  "requiresFaultTolerance": true,
+  "useTwoQubitChannels": true,
+  "relativePhysicalMetricValues": true,
+  "logicalNoise": {
+    "gates": "ALL",
+    "initialization": false,
+    "measurement": false
+  },
+  "physicalNoise": [
+    { "gateType": "I", "channel": "Depolarizing", "channelInfidelity": 0.6666666666666666 },
+    { "gateType": "CNOT", "channel": "Depolarizing", "channelInfidelity": 0.8 },
+    { "gateType": "RX", "channel": "Depolarizing", "channelInfidelity": 1.0 },
+    { "gateType": "RZ", "channel": "Depolarizing", "channelInfidelity": 1.0 },
+    { "gateType": "MX", "channel": "Depolarizing", "channelInfidelity": 1.0 },
+    { "gateType": "MZ", "channel": "Depolarizing", "channelInfidelity": 1.0 }
+  ]
+}

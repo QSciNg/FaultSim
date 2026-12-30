@@ -21,6 +21,7 @@
 
 #include <Simulation/Circuit/Circuit.hpp>
 #include <Simulation/Encoding/Encoding.hpp>
+#include <Simulation/Encoding/ErrorCorrectionCodeBase.hpp>
 #include <Simulation/Experiment/ExperimentHelpers.hpp>
 #include <Simulation/Noise/Channel/Channel.hpp>
 #include <Simulation/Noise/Localization/CircuitLevel.hpp>
@@ -44,6 +45,7 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <sstream>
@@ -2821,8 +2823,24 @@ TEST_F(LocalizationTest, LocalizationFileRejectsNonBooleanFlags) {
   ]
 })json");
 
+  const std::string faultToleranceFlagFile = CreateNoiseFile(
+      "test_localization_file_numeric_fault_tolerance_flag.json",
+      R"json({
+  "requiresFaultTolerance": 1,
+  "logicalNoise": {
+    "gates": "ALL",
+    "initialization": false,
+    "measurement": false
+  },
+  "physicalNoise": [
+    { "gateType": "H", "channel": "Depolarizing", "channelInfidelity": 0.5 }
+  ]
+})json");
+
   for (const auto& [file, flag] : std::vector<std::pair<std::string, std::string>>{
-           {twoQubitFlagFile, "useTwoQubitChannels"}, {relativeFlagFile, "relativePhysicalMetricValues"}}) {
+           {twoQubitFlagFile, "useTwoQubitChannels"},
+           {relativeFlagFile, "relativePhysicalMetricValues"},
+           {faultToleranceFlagFile, "requiresFaultTolerance"}}) {
     SCOPED_TRACE(flag);
     try {
       Localization localization("LocalizationFile(" + file + ")");
@@ -2832,6 +2850,58 @@ TEST_F(LocalizationTest, LocalizationFileRejectsNonBooleanFlags) {
       EXPECT_NE(std::string(error.what()).find(flag + " must be a boolean"), std::string::npos) << error.what();
     }
   }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief A code repeats its noisy syndrome rounds only for noise files that require fault tolerance.
+///
+/// The bivariate bicycle code has 9 Z checks, each with one detector per round. Two noisy rounds are configured, and
+/// one ideal round always follows. Leaving the setting out is the same as setting it to false, including the
+/// fingerprint that identifies saved results.
+////////////////////////////////////////////////////////////
+TEST_F(LocalizationTest, LocalizationFileFaultToleranceSelectsSyndromeRounds) {
+  std::map<std::string, std::string> fingerprints;
+  for (const auto& [setting, zDetectorCount] : std::vector<std::pair<std::string, std::ptrdiff_t>>{
+           {"", 18}, {R"("requiresFaultTolerance": false,)", 18}, {R"("requiresFaultTolerance": true,)", 27}}) {
+    SCOPED_TRACE(setting);
+    const std::string noiseFile = CreateNoiseFile("test_localization_file_fault_tolerance.json", "{" + setting + R"json(
+  "logicalNoise": {
+    "gates": "ALL",
+    "initialization": false,
+    "measurement": false
+  },
+  "physicalNoise": [
+    { "gateType": "MZ", "channel": "Depolarizing", "channelInfidelity": 1.0 }
+  ]
+})json");
+    Noise noise("Depolarizing[LocalizationFile(" + noiseFile + ")]", {1e-3, 1e-3, 1});
+    EXPECT_EQ(noise.localization().RequiresFaultTolerance(), zDetectorCount == 27);
+    fingerprints[setting] = dynamic_cast<const LocalizationFile&>(noise.localization()).GetConfigurationFingerprint();
+
+    Encoding encoding("BivariateBicycleCode(18|2)");
+    InstructionCycle idle;
+    PauliEigenstate initialization;
+    for (std::uint16_t index = 0; index < 4; ++index) {
+      idle["I"].push_back({index, 0});
+      initialization[{index, 0}] = {'Z', true};
+    }
+    encoding().Initialize(
+        {{"Test", {idle}}},
+        {{initialization, {{PauliOperator{false, {}}, "Test"}}}},
+        noise,
+        false,
+        false,
+        "StabilizerState");
+    const auto& detectors = dynamic_cast<const ErrorCorrectionCodeBase&>(encoding()).GetRegisteredDetectors();
+    EXPECT_EQ(
+        std::count_if(
+            detectors.begin(),
+            detectors.end(),
+            [](const Detector& detector) { return detector.family == DetectorFamily::Z_CHECK; }),
+        zDetectorCount);
+  }
+  EXPECT_EQ(fingerprints.at(""), fingerprints.at(R"("requiresFaultTolerance": false,)"));
+  EXPECT_NE(fingerprints.at(""), fingerprints.at(R"("requiresFaultTolerance": true,)"));
 }
 
 ////////////////////////////////////////////////////////////

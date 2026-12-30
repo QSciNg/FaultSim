@@ -199,6 +199,10 @@ std::string LocalizationFile::GetConfigurationFingerprint() const {
   model["initialization"] = noisyLogicalInitialization;
   model["measurement"] = noisyLogicalMeasurement;
   model["gates"] = std::set<std::string>(logicalGateOperations.begin(), logicalGateOperations.end());
+  // Left out when false, so that files without the setting keep the fingerprint of their saved results.
+  if (requiresFaultTolerance) {
+    model["requiresFaultTolerance"] = true;
+  }
   for (const auto& [gate, rules] : physicalNoiseRules) {
     model["rules"][gate] = rules;
   }
@@ -234,8 +238,12 @@ void LocalizationFile::ParseConfigurationFile() {
     throw std::invalid_argument(
         "LocalizationFile::ParseConfigurationFile: relativePhysicalMetricValues must be a boolean.");
   }
+  if (configJson.contains("requiresFaultTolerance") && !configJson.at("requiresFaultTolerance").is_boolean()) {
+    throw std::invalid_argument("LocalizationFile::ParseConfigurationFile: requiresFaultTolerance must be a boolean.");
+  }
   useTwoQubitChannels = configJson.value("useTwoQubitChannels", USE_TWO_QUBIT_CHANNELS);
   relativePhysicalMetricValues = configJson.value("relativePhysicalMetricValues", true);
+  requiresFaultTolerance = configJson.value("requiresFaultTolerance", false);
 
   if (!configJson.contains("logicalNoise") || !configJson.at("logicalNoise").is_object()) {
     throw std::invalid_argument("LocalizationFile::ParseConfigurationFile: missing logicalNoise object.");
