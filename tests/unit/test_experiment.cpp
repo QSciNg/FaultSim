@@ -8140,8 +8140,12 @@ TEST_F(ExperimentTest, ImportTreatsUndecodableStratumAsEmpty) {
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief Import ignores accepted and rejected records appended after a stratum's statistics were written: the totals
-///        at the reference and the reweighted totals at a rejection target equal those of the committed records.
+/// @brief Import ignores accepted and rejected records appended after a stratum's statistics were written.
+///
+/// The totals at the reference equal those of the committed records. A rejection target keeps a random selection of the
+/// records it reads, so its totals differ between imports, but they never exceed the committed ones. Every record is
+/// appended a second time and most are kept, so reading the appended ones would exceed them. This is confirmed by
+/// deleting the statistics, after which import reads all records.
 ////////////////////////////////////////////////////////////
 TEST_F(ExperimentTest, ImportIgnoresUncommittedRecords) {
   DATA_PATH = GetTestScratchPath() / "ImportUncommittedRecords";
@@ -8173,30 +8177,43 @@ TEST_F(ExperimentTest, ImportIgnoresUncommittedRecords) {
     return experiment.Import(reference, {reference, target}, {1}, "Native", 10, false);
   };
   const auto committed = ImportFresh();
-  const auto& committedTarget = committed.at(QuantizeDouble(target)).at(1);
-  ASSERT_GT(committedTarget.totalConfigurationAttempts, 0.0);
+  const ExperimentStats& committedStats = committed.at(QuantizeDouble(reference)).at(1);
+  ASSERT_GT(committed.at(QuantizeDouble(target)).at(1).totalConfigurationAttempts, 0.0);
 
-  std::string committedTrialBytes;
-  {
-    std::ifstream input(dataFile, std::ios::binary);
-    committedTrialBytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-  }
-  ASSERT_FALSE(committedTrialBytes.empty());
-  {
-    std::ofstream data(dataFile, std::ios::binary | std::ios::app);
-    data << committedTrialBytes;
-    std::ofstream rejected(rejectedFile, std::ios::binary | std::ios::app);
-    WriteCompressedRejectedConfigurationBatch(rejected, std::vector<RejectedTrialData>(3));
-  }
+  const auto AppendCopy = [](const std::filesystem::path& file) {
+    std::string bytes;
+    {
+      std::ifstream input(file, std::ios::binary);
+      bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    std::ofstream output(file, std::ios::binary | std::ios::app);
+    output << bytes;
+    return !bytes.empty();
+  };
+  ASSERT_TRUE(AppendCopy(dataFile));
+  // By chance, no configuration may have been rejected.
+  const bool hasRejected = (std::filesystem::exists(rejectedFile) && AppendCopy(rejectedFile));
+
   const auto appended = ImportFresh();
-  for (const double strength : {reference, target}) {
-    SCOPED_TRACE(strength);
-    const auto& expected = committed.at(QuantizeDouble(strength)).at(1);
-    const auto& actual = appended.at(QuantizeDouble(strength)).at(1);
-    EXPECT_DOUBLE_EQ(actual.totalNumTrials, expected.totalNumTrials);
-    EXPECT_DOUBLE_EQ(actual.totalConfigurationAttempts, expected.totalConfigurationAttempts);
-    EXPECT_DOUBLE_EQ(actual.totalWeightSum, expected.totalWeightSum);
-    EXPECT_DOUBLE_EQ(actual.totalWeightExpectSum, expected.totalWeightExpectSum);
+  const ExperimentStats& appendedStats = appended.at(QuantizeDouble(reference)).at(1);
+  EXPECT_DOUBLE_EQ(appendedStats.totalNumTrials, committedStats.totalNumTrials);
+  EXPECT_DOUBLE_EQ(appendedStats.totalConfigurationAttempts, committedStats.totalConfigurationAttempts);
+  EXPECT_DOUBLE_EQ(appendedStats.totalWeightSum, committedStats.totalWeightSum);
+  EXPECT_DOUBLE_EQ(appendedStats.totalWeightExpectSum, committedStats.totalWeightExpectSum);
+  const auto CountRejected = [](const ExperimentStats& stats) {
+    return stats.totalConfigurationAttempts - stats.totalNumTrials;
+  };
+  const ExperimentStats& appendedTarget = appended.at(QuantizeDouble(target)).at(1);
+  EXPECT_GT(appendedTarget.totalNumTrials, 0.0);
+  EXPECT_LE(appendedTarget.totalNumTrials, committedStats.totalNumTrials);
+  EXPECT_LE(CountRejected(appendedTarget), CountRejected(committedStats));
+
+  ASSERT_TRUE(std::filesystem::remove(stratumFolder / "1_cumulative_stats.bin"));
+  const auto everything = ImportFresh();
+  const ExperimentStats& everythingTarget = everything.at(QuantizeDouble(target)).at(1);
+  EXPECT_GT(everythingTarget.totalNumTrials, committedStats.totalNumTrials);
+  if (hasRejected) {
+    EXPECT_GT(CountRejected(everythingTarget), CountRejected(committedStats));
   }
 }
 
