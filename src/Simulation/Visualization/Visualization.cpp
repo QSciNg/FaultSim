@@ -2086,7 +2086,7 @@ void VisualizeSweepFactorCurves(
 
   std::size_t numConfigs = channelInfidelities.size() * cfg.decoders.size() * cfg.noises.size() * cfg.encodings.size() *
       cfg.circuitConfigs.size() * relevantSweepFactorInfo.size();
-  MetricSeriesStyles styles(cfg.decoders.size() > 1);
+  MetricSeriesStyles styles(cfg.decoders);
   for (const auto& [sweepType, components] : relevantSweepFactorInfo) {
     (void)components;
     const auto& outer = ((sweepFactorRoot == "Circuit") ? cfg.encodings : cfg.circuitConfigs);

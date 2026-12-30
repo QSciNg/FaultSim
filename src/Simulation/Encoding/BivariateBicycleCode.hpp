@@ -135,11 +135,23 @@ struct BivariateBicycleCheckMatrices {
 
     ////////////////////////////////////////////////////////////
     /// @brief Column of the one in each row of the matrix of every term of A.
+    ///
+    /// aNeighbors[i][row] is the column of the one in the given row of the i-th term of A, counting i from 0.
+    /// In hx, this is the left data qubit that the i-th term of A connects to X check row. In hz, which contains A^T, it
+    /// is the Z check that the same term connects to right data qubit row.
+    ///
+    /// Columns are counted within the block A, not over all data qubits.
     ////////////////////////////////////////////////////////////
     std::array<std::vector<std::size_t>, 3> aNeighbors;
 
     ////////////////////////////////////////////////////////////
     /// @brief Column of the one in each row of the matrix of every term of B.
+    ///
+    /// bNeighbors[i][row] is the column of the one in the given row of the i-th term of B, counting i from 0.
+    /// In hx, this is the right data qubit that the i-th term of B connects to X check row. In hz, which contains B^T, it
+    /// is the Z check that the same term connects to left data qubit row.
+    ///
+    /// Columns are counted within the block B, not over all data qubits.
     ////////////////////////////////////////////////////////////
     std::array<std::vector<std::size_t>, 3> bNeighbors;
 

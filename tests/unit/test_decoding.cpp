@@ -305,6 +305,8 @@ TEST_F(DecodingTest, DecoderIdentifierNormalizationMapsNoneAndNative) {
   EXPECT_EQ(Decoding::ConstructDecoderIdentifier("NATIVE"), NATIVE_DECODER_IDENTIFIER);
   EXPECT_EQ(Decoding::ConstructDecoderIdentifier("MWPM"), "MWPM");
   EXPECT_EQ(Decoding::ConstructDecoderIdentifier("MWPM(UniformPauli)", true), "MWPM_UniformPauli_");
+  EXPECT_EQ(Decoding::ConstructDecoderIdentifier("BPOSD"), "BPOSD(ms|osd_cs|7|10000|0)");
+  EXPECT_EQ(Decoding::ConstructDecoderIdentifier("BPOSD", true), "BPOSD_ms_osd_cs_7_10000_0_");
 }
 
 ////////////////////////////////////////////////////////////
@@ -313,7 +315,7 @@ TEST_F(DecodingTest, DecoderIdentifierNormalizationMapsNoneAndNative) {
 ///        names are case-sensitive.
 ////////////////////////////////////////////////////////////
 TEST_F(DecodingTest, UnknownDecoderNamesThrow) {
-  for (const std::string name : {"MWMP", "mwpm", "MWPM/Debug", "NATIVE(Unknown)", ""}) {
+  for (const std::string name : {"MWMP", "mwpm", "MWPM/Debug", "NATIVE(Unknown)", "bposd", ""}) {
     SCOPED_TRACE("'" + name + "'");
     try {
       (void)Decoding::ConstructDecoderIdentifier(name);

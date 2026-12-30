@@ -208,6 +208,24 @@ TEST_F(EncodingTest, DecoderFilteringRetainsAllMWPMModes) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief The bivariate bicycle code accepts BPOSD with any settings and no other decoder.
+////////////////////////////////////////////////////////////
+TEST_F(EncodingTest, DecoderFilteringRetainsAllBPOSDSettings) {
+  Encoding encoding("BivariateBicycleCode(72)");
+  const std::vector<std::string> supported = {"BPOSD", "BPOSD(ps|osd_e|5)", "BPOSD(ms|osd_0|0|50|0.5)"};
+  EXPECT_EQ(
+      Encoding::FilterSupportedDecoders(encoding(), {"MWPM", supported[0], supported[1], "Native", supported[2]}),
+      supported);
+  EXPECT_TRUE(encoding().CheckDecoderSupport(supported));
+  EXPECT_THROW(encoding().CheckDecoderSupport({"MWPM"}), std::invalid_argument);
+  EXPECT_THROW(encoding().CheckDecoderSupport({"Native"}), std::invalid_argument);
+  EXPECT_THROW(encoding().CheckDecoderSupport({"BPOSD(unknown)"}), std::invalid_argument);
+  EXPECT_FALSE(encoding().DecoderPreservesCodeDistance("BPOSD"));
+  Encoding steane("SteaneCode(1|1)");
+  EXPECT_TRUE(Encoding::FilterSupportedDecoders(steane(), supported).empty());
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Initializes direct encoding for a one-qubit identity circuit.
 ////////////////////////////////////////////////////////////
 TEST_F(EncodingTest, NoneEncodingInitializes) {

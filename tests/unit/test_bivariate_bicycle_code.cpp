@@ -12,12 +12,14 @@
 /// - The encoded circuit and the ideal readout
 /// - The detectors and logical qubits that faults flip
 /// - The logical signs after decoding
+/// - The faults found by BPOSD against the same faults inserted into the circuit
 /// - The registration as an encoding, with localized noise and fault calibration
 ///
 /// Author: Lim Hua En with the aid of Claude
 /// Tabsize: 2 spaces
 ////////////////////////////////////////////////////////////
 
+#include <Simulation/Decoding/BPOSD.hpp>
 #include <Simulation/Decoding/Decoding.hpp>
 #include <Simulation/Encoding/BivariateBicycleCode.hpp>
 #include <Simulation/Encoding/Encoding.hpp>
@@ -1938,8 +1940,8 @@ TEST_P(BivariateBicyclePresetTest, CorrectionsMatchPhysicalLogicalOperators) {
   const std::vector<std::string> letterChoices = {"I", "X", "Y", "Z", "XX", "XZ"};
   const std::size_t k = GetParam().logicalQubitCount;
   Noise noise = MakeTestNoise();
-  // Any registered decoder will do, because decoders are not called without fired detectors.
-  Decoding decoding({"MWPM"});
+  // Decoders are not called without fired detectors.
+  Decoding decoding({"BPOSD"});
   for (std::size_t axisShift = 0; axisShift < 4; ++axisShift) {
     PauliEigenstate initialization;
     for (std::size_t index = 0; index < k; ++index) {
@@ -1959,7 +1961,8 @@ TEST_P(BivariateBicyclePresetTest, CorrectionsMatchPhysicalLogicalOperators) {
     const auto MeasureSigns = [&](Simulator state) -> QubitOutcomes {
       state().Evolve(readout);
       EXPECT_TRUE(code.ExtractDetectorFlips(state).empty());
-      return code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization).at("MWPM");
+      return code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization)
+          .at(decoding.GetDecoderIdentifiers().front());
     };
     const QubitOutcomes signs = MeasureSigns(body);
     ASSERT_EQ(signs.size(), k);
@@ -2002,15 +2005,15 @@ TEST_P(BivariateBicyclePresetTest, DecodesWithoutFiredDetectors) {
   InitializeMemory(code, initialization, k, noise);
   const CircuitLayout& body = code.GetEncodedCircuit().front().front();
   const CircuitLayout& readout = code.encodedIdealObservableCircuits.at({initialization, {false, {}}}).front().front();
-  // Any registered decoder will do, because decoders are not called without fired detectors.
-  Decoding decoding({"MWPM"});
+  // Decoders are not called without fired detectors.
+  Decoding decoding({"BPOSD"});
   Simulator state = code.EncodeState(initialization, noise, "StabilizerState");
   Simulator flipped = state;
   state().Evolve(body);
   state().Evolve(readout);
   const auto registers = code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization);
   ASSERT_EQ(registers.size(), 1U);
-  EXPECT_EQ(registers.at("MWPM"), expected);
+  EXPECT_EQ(registers.at(decoding.GetDecoderIdentifiers().front()), expected);
 
   std::vector<QubitCoordinates> support;
   for (const auto& [qubit, letter] : code.EncodeObservable({false, {{{0, 0}, 'X'}}}).second) {
@@ -2021,7 +2024,10 @@ TEST_P(BivariateBicyclePresetTest, DecodesWithoutFiredDetectors) {
   flipped().Evolve(body);
   flipped().Evolve(readout);
   expected[{0, 0}] = static_cast<std::int8_t>(-expected[{0, 0}]);
-  EXPECT_EQ(code.DecodeLogicalRegisters(decoding, flipped, {false, {}}, initialization).at("MWPM"), expected);
+  EXPECT_EQ(
+      code.DecodeLogicalRegisters(decoding, flipped, {false, {}}, initialization)
+          .at(decoding.GetDecoderIdentifiers().front()),
+      expected);
 }
 
 ////////////////////////////////////////////////////////////
@@ -2053,13 +2059,16 @@ TEST(BivariateBicycleCodeTest, DecoderCorrectionRestoresLogicalSign) {
   fault.circuitLocation = {0, "I", {checkQubit}};
   // The X correction on qubit 5 has no effect, because that qubit is read in X.
   fault.outcomes.push_back({0.1, fired, {{{3, 0}, {'X'}}, {{5, 0}, {'X'}}}});
-  Decoding decoding({"MWPM"});
+  Decoding decoding({"BPOSD"});
   decoding.Initialize({fault}, noise);
   QubitOutcomes expected;
   for (std::uint16_t index = 0; index < 12; ++index) {
     expected[{index, 0}] = 1;
   }
-  EXPECT_EQ(code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization).at("MWPM"), expected);
+  EXPECT_EQ(
+      code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization)
+          .at(decoding.GetDecoderIdentifiers().front()),
+      expected);
 }
 
 ////////////////////////////////////////////////////////////
@@ -2116,7 +2125,7 @@ TEST_P(BivariateBicyclePresetTest, DecodedSignsMatchPhysicalCorrections) {
     fault.outcomes.push_back({0.1, fired, logicalFlips[index]});
     faults.push_back(std::move(fault));
   }
-  Decoding decoding({"MWPM"});
+  Decoding decoding({"MWPM", "BPOSD"});
   decoding.Initialize(faults, noise);
 
   // Each bit of the mask selects one of the faults.
@@ -2403,5 +2412,149 @@ TEST(BivariateBicycleCodeTest, RandomCheckSignsFireOnlyWhenTheyChange) {
     EXPECT_EQ(counts.size(), 2U);
     EXPECT_TRUE(counts.contains(xError));
     EXPECT_TRUE(counts.contains(zError));
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @class BPOSDColumnAccess
+/// @brief Gives the tests access to the matrices of BPOSD and the columns it finds.
+////////////////////////////////////////////////////////////
+class BPOSDColumnAccess : public BPOSD {
+  public:
+    using BPOSD::BPOSD;
+    using BPOSD::FindColumns;
+    using BPOSD::matrices;
+};
+
+////////////////////////////////////////////////////////////
+/// @brief The faults found by BPOSD fire the observed detectors and flip the predicted logical qubits in the circuit.
+///
+/// Random faults e are inserted into one copy of the circuit. BPOSD decodes the detectors that fire, and the faults it
+/// finds are inserted into a second copy, one for each column. For the error type decoded, both copies must fire the
+/// same detectors, and the logical flips of the second must be the predicted ones. They may differ from those of e, in
+/// which case the decoder guessed wrong.
+///
+/// The second run is needed because comparing the answer with the decoding matrix only shows that it fits the matrix.
+/// Running it shows that the matrix fits the circuit. The faults are inserted where they occur, not at the end, because
+/// their detectors depend on when they happen. The two sets go into separate copies, because in one circuit a fault of
+/// each could fall on the same location and would have to be combined. The run with e is needed anyway to obtain the
+/// detectors.
+///
+/// Half of the logical qubits are prepared in Z and half in X, so both error types are decoded. The test also checks
+/// that decoding a circuit run with a single fault gives back the prepared signs.
+////////////////////////////////////////////////////////////
+TEST(BivariateBicycleCodeTest, FaultsFoundByBPOSDReproduceTheDetectors) {
+  for (const auto& [name, logicalQubitCount] :
+       std::vector<std::pair<std::string, std::uint16_t>>{{"18|2", 4}, {"72|2", 12}}) {
+    SCOPED_TRACE(name);
+    PauliEigenstate initialization;
+    for (std::uint16_t index = 0; index < logicalQubitCount; ++index) {
+      initialization[{index, 0}] = {(index % 2 == 0) ? 'Z' : 'X', true};
+    }
+    Noise noise("Depolarizing[CircuitLevel(1)]", {3e-3, 3e-3, 1});
+    BivariateBicycleCodeTestAccess code(name);
+    InitializeMemory(code, initialization, logicalQubitCount, noise);
+    const Simulator prepared = code.EncodeState(initialization, noise, "StabilizerState");
+    Encoding encoding("BivariateBicycleCode(" + name + ")");
+    InitializeMemory(dynamic_cast<BivariateBicycleCode&>(encoding()), initialization, logicalQubitCount, noise);
+    noise.localization().Initialize(encoding, noise);
+    BPOSDColumnAccess decoder(encoding(), noise, "Test");
+    const std::vector<DecoderColumnDescriptor>& faults = decoder.matrices->outcomeDescriptors;
+
+    std::map<std::string, bool> actsBefore;
+    const auto& schedule = noise.localization().GetEncodedLocalizedSchedule();
+    for (std::size_t site = 0; site < schedule.size(); ++site) {
+      actsBefore[DecoderCircuitLocationKey(schedule[site].first)] =
+          (noise.localization().GetEncodedLocalizedNoisePlacement(site) == NoisePlacement::BEFORE);
+    }
+    const CircuitLayout& body = code.GetEncodedCircuit().front().front();
+    const auto RunWithFaults = [&](const std::vector<std::size_t>& indices) {
+      // Each layer is followed by the faults after it and those before the next one.
+      std::map<std::size_t, std::vector<InstructionCycle>> errors;
+      for (const std::size_t index : indices) {
+        const CircuitLocation& location = faults[index].circuitLocation;
+        InstructionCycle error;
+        for (std::size_t position = 0; position < location.qubits.size(); ++position) {
+          const char letter = faults[index].operationLabel.at(2 * position);
+          if (letter != 'I') {
+            error[std::string(1, letter)].push_back(location.qubits[position]);
+          }
+        }
+        const bool before = actsBefore.at(DecoderCircuitLocationKey(location));
+        errors[location.cycleIndex - (before ? 1 : 0)].push_back(error);
+      }
+      Simulator state = prepared;
+      for (std::size_t layer = 0; layer < body.size(); ++layer) {
+        state().Evolve(CircuitLayout{body[layer]});
+        for (const InstructionCycle& error : errors[layer]) {
+          state().Evolve(CircuitLayout{error});
+        }
+      }
+      state().Evolve(code.encodedIdealObservableCircuits.at({initialization, {false, {}}}).front().front());
+      return state;
+    };
+    const auto SelectFlips = [](const QubitPauliCorrections& flips, const char letter) {
+      std::set<QubitCoordinates> qubits;
+      for (const auto& [qubit, letters] : flips) {
+        if (std::count(letters.begin(), letters.end(), letter) % 2 == 1) {
+          qubits.insert(qubit);
+        }
+      }
+      return qubits;
+    };
+
+    // A single fault is always corrected, which gives back the prepared signs.
+    std::mt19937_64 generator(3);
+    Decoding decoding({"BPOSD"});
+    decoding.Initialize(encoding, noise, "Test");
+    QubitOutcomes preparedSigns;
+    for (const auto& [qubit, eigenstate] : initialization) {
+      preparedSigns[qubit] = (eigenstate.second ? std::int8_t{1} : std::int8_t{-1});
+    }
+    for (std::size_t trial = 0; trial < 20; ++trial) {
+      const Simulator state = RunWithFaults({generator() % faults.size()});
+      EXPECT_EQ(
+          code.DecodeLogicalRegisters(decoding, state, {false, {}}, initialization)
+              .at(decoding.GetDecoderIdentifiers().front()),
+          preparedSigns);
+    }
+
+    std::size_t flippedCount = 0;
+    std::size_t multipleCount = 0;
+    for (std::size_t trial = 0; trial < 20; ++trial) {
+      SCOPED_TRACE("trial " + std::to_string(trial));
+      std::vector<std::size_t> inserted;
+      for (std::size_t draw = 0; draw < 2 + trial % 5; ++draw) {
+        inserted.push_back(generator() % faults.size());
+      }
+      const std::vector<Detector> fired = code.ExtractDetectorFlips(RunWithFaults(inserted));
+      const QubitPauliCorrections predicted = decoder.Decode(fired);
+      for (std::size_t index = 0; index < 2; ++index) {
+        const BPOSDErrorTypeMatrices& errorType = decoder.matrices->errorTypes[index];
+        SCOPED_TRACE(std::string("errors ") + errorType.correctionLetter);
+        const auto SelectRows = [&](const std::vector<Detector>& detectors) {
+          std::vector<std::uint8_t> syndrome(errorType.rowDetectors.size(), 0);
+          for (const Detector& detector : detectors) {
+            if (detector.family == errorType.detectorFamily) {
+              syndrome[errorType.detectorRows.at({detector.begin(), detector.end()})] ^= 1;
+            }
+          }
+          return syndrome;
+        };
+        const std::vector<std::uint8_t> syndrome = SelectRows(fired);
+        std::vector<std::size_t> found;
+        for (const std::size_t column : decoder.FindColumns(index, syndrome)) {
+          found.push_back(errorType.columnOutcomes[column].front());
+        }
+        const Simulator state = RunWithFaults(found);
+        EXPECT_EQ(SelectRows(code.ExtractDetectorFlips(state)), syndrome);
+        const std::set<QubitCoordinates> flips = SelectFlips(predicted, errorType.correctionLetter);
+        EXPECT_EQ(SelectFlips(code.ExtractObservableFlips(state, initialization), errorType.correctionLetter), flips);
+        flippedCount += flips.size();
+        multipleCount += ((found.size() > 1) ? 1 : 0);
+      }
+    }
+    EXPECT_GT(flippedCount, 0U);
+    EXPECT_GT(multipleCount, 0U);
   }
 }

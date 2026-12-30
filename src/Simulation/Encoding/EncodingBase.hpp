@@ -77,8 +77,8 @@ struct EncodingRunResult {
 /// This class provides a common interface for encoding circuits and mapping logical
 /// qubits to physical qubits, as well as declaring supported decoders and supplying their fault outcomes.
 ///
-/// An implementation fills supportedDecoderIdentifiers in its constructor with the canonical decoder identifiers
-/// it accepts, and distancePreservingDecoderIdentifiers with those that keep its code distance. Before a run,
+/// An implementation fills supportedDecoderIdentifiers in its constructor with the names, without arguments, of the
+/// decoders it accepts, and distancePreservingDecoderIdentifiers with those that keep its code distance. Before a run,
 /// Encoding::FilterSupportedDecoders drops configured decoders the encoding does not list; CheckDecoderSupport
 /// throws for any that still reach it.
 ////////////////////////////////////////////////////////////
@@ -298,7 +298,7 @@ class EncodingBase {
     /// @brief Sets up encoding-specific state before initial states and the logical circuit are encoded.
     ///
     /// EncodeCircuits() calls this first, before any EncodeState() or EncodeCircuit() call. Implementations can
-    /// use Setup() to validate the logical circuit and its configurations, clear state from an earlier encoding, 
+    /// use Setup() to validate the logical circuit and its configurations, clear state from an earlier encoding,
     /// or derive parameters that the later steps need. The base implementation does nothing.
     ///
     /// @pre Initialize() has set @c logicalCircuit, @c logicalQubits and @c circuitConfigurations; this is not checked.
@@ -713,10 +713,11 @@ class EncodingBase {
     CircuitConfigurationMap circuitConfigurations;
 
     ////////////////////////////////////////////////////////////
-    /// @brief Canonical decoder identifiers explicitly registered by the concrete encoding.
+    /// @brief Decoder names without arguments, explicitly registered by the concrete encoding.
     ///
-    /// Filled by the implementation's constructor. An @c MWPM (minimum-weight perfect matching) entry accepts every
-    /// MWPM mode; configured decoders that are not listed are dropped by Encoding::FilterSupportedDecoders.
+    /// Filled by the implementation's constructor. An entry such as @c MWPM (minimum-weight perfect matching) accepts
+    /// every mode of that decoder; configured decoders that are not listed are dropped by
+    /// Encoding::FilterSupportedDecoders.
     ////////////////////////////////////////////////////////////
     std::unordered_set<std::string> supportedDecoderIdentifiers;
 

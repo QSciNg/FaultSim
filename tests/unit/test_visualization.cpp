@@ -562,7 +562,7 @@ TEST_F(VisualizationTest, GetColorShades) {
 /// @brief Distances share hue and shape while decoder and estimator comparisons retain distinct patterns.
 ////////////////////////////////////////////////////////////
 TEST_F(VisualizationTest, MetricStylesSeparateVisualDimensions) {
-  MetricSeriesStyles styles(true);
+  MetricSeriesStyles styles({"Native", "MWPM"});
   for (const auto& circuit : {"Memory(AVG)", "Memory(+Z)"}) {
     for (const auto& noise : {"Depolarizing", "AmplitudeDamping"}) {
       for (const auto& encoding :
@@ -722,7 +722,7 @@ TEST_F(VisualizationTest, MetricStylesExtendPaletteAndIsolateThemes) {
 ////////////////////////////////////////////////////////////
 TEST_F(VisualizationTest, MetricStylesDefaultToSolid) {
   MetricSeriesStyles single;
-  MetricSeriesStyles comparison(true);
+  MetricSeriesStyles comparison({"Native", "MWPM"});
   single.Register("C", "N", "RotatedSurfaceCode(3)", "S");
   comparison.Register("C", "N", "RotatedSurfaceCode(3)", "S");
   for (const auto& decoder : {"Native", "MWPM"}) {
@@ -735,6 +735,37 @@ TEST_F(VisualizationTest, MetricStylesDefaultToSolid) {
       EXPECT_EQ(solid.pointType, compared.pointType);
     }
   }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Decoders with different settings are drawn with different line patterns, whatever their configured order.
+////////////////////////////////////////////////////////////
+TEST_F(VisualizationTest, MetricStylesDistinguishDecoderSettings) {
+  const std::vector<std::string> decoders = {"BPOSD", "BPOSD(ps)", "BPOSD(ms|osd_0)", "MWPM", "Native"};
+  MetricSeriesStyles forward(decoders);
+  MetricSeriesStyles reverse({decoders.rbegin(), decoders.rend()});
+  std::set<int> patterns;
+  for (const std::string encoding : {"BivariateBicycleCode(72)", "BivariateBicycleCode(144)"}) {
+    forward.Register("C", "N", encoding, "S");
+    reverse.Register("C", "N", encoding, "S");
+  }
+  for (const std::string encoding : {"BivariateBicycleCode(72)", "BivariateBicycleCode(144)"}) {
+    for (const std::string& decoder : decoders) {
+      const int pattern = forward.Get("C", "N", encoding, "S", decoder, "", false).dashType;
+      EXPECT_EQ(reverse.Get("C", "N", encoding, "S", decoder, "", false).dashType, pattern);
+      patterns.insert(pattern);
+    }
+  }
+  EXPECT_EQ(patterns.size(), 2 * decoders.size());
+  EXPECT_EQ(
+      forward.Get("C", "N", "BivariateBicycleCode(72)", "S", "BPOSD(ms|osd_cs|7|10000|0)", "", false).dashType,
+      forward.Get("C", "N", "BivariateBicycleCode(72)", "S", "BPOSD", "", false).dashType);
+  EXPECT_THROW(
+      forward.Get("C", "N", "BivariateBicycleCode(72)", "S", "BPOSD(ms|osd_e)", "", false), std::invalid_argument);
+
+  MetricSeriesStyles single({"BPOSD"});
+  single.Register("C", "N", "BivariateBicycleCode(72)", "S");
+  EXPECT_EQ(single.Get("C", "N", "BivariateBicycleCode(72)", "S", "BPOSD", "", false).dashType, 1);
 }
 
 ////////////////////////////////////////////////////////////

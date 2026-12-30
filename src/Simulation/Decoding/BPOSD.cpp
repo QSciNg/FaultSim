@@ -3,7 +3,8 @@
 /// @brief Implements belief propagation with ordered statistics decoding (BP-OSD).
 ///
 /// Builds the decoding matrix and the logical correction matrix for X errors and for Z errors, merges faults with the
-/// same effect, and computes the column probabilities from the active noise.
+/// same effect, and computes the column probabilities from the active noise. Decoding uses the ldpc library, whose
+/// headers must not be included in any other source file, because some of their functions are not inline.
 ///
 /// Author: Lim Hua En with the aid of Claude
 /// Tabsize: 2 spaces
@@ -14,19 +15,62 @@
 #include <Simulation/Encoding/EncodingBase.hpp>
 #include <Simulation/Encoding/ErrorCorrectionCodeBase.hpp>
 #include <Simulation/Noise/Noise.hpp>
+#include <Simulation/Utility/Mod2.hpp>
 #include <Simulation/Utility/Numeric.hpp>
+#include <Simulation/Utility/Strings.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bp.hpp>
+#include <charconv>
 #include <cstdint>
 #include <map>
+#include <osd.hpp>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <utility>
 
 ////////////////////////////////////////////////////////////
-/// @brief Qubits and rounds of a detector in a fixed order, for lookups.
+/// @brief Name of each message rule in decoder names.
 ////////////////////////////////////////////////////////////
-using BPOSDDetectorKey = std::map<QubitCoordinates, std::vector<std::uint64_t>>;
+static const std::array<std::pair<BPOSDMessageRule, std::string>, 2> MESSAGE_RULE_NAMES = {
+    {{BPOSDMessageRule::MINIMUM_SUM, "ms"}, {BPOSDMessageRule::PRODUCT_SUM, "ps"}}};
+
+////////////////////////////////////////////////////////////
+/// @brief Name of each search method in decoder names.
+////////////////////////////////////////////////////////////
+static const std::array<std::pair<BPOSDSearchMethod, std::string>, 3> SEARCH_METHOD_NAMES = {
+    {{BPOSDSearchMethod::ORDER_ZERO, "osd_0"},
+     {BPOSDSearchMethod::EXHAUSTIVE, "osd_e"},
+     {BPOSDSearchMethod::COMBINATION_SWEEP, "osd_cs"}}};
+
+////////////////////////////////////////////////////////////
+/// @struct BPOSDSolver
+/// @brief Decoding matrix of one error type and the ldpc decoders that work on it.
+///
+/// The ldpc decoders refer to the matrix and to each other's probabilities. Each member has its own allocation, so
+/// these references stay valid when the struct is moved. All members are null if the error type has no columns.
+////////////////////////////////////////////////////////////
+struct BPOSDSolver {
+    ////////////////////////////////////////////////////////////
+    /// @brief Decoding matrix, with the messages of belief propagation.
+    ////////////////////////////////////////////////////////////
+    std::unique_ptr<ldpc::bp::BpSparse> matrix;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Belief propagation. Refers to the matrix, and owns the column probabilities of both stages.
+    ////////////////////////////////////////////////////////////
+    std::unique_ptr<ldpc::bp::BpDecoder> beliefPropagation;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Ordered statistics decoding, or null until belief propagation first fails.
+    ///
+    /// Refers to the matrix and to the column probabilities of belief propagation.
+    ////////////////////////////////////////////////////////////
+    std::unique_ptr<ldpc::osd::OsdDecoder> orderedStatistics;
+};
 
 ////////////////////////////////////////////////////////////
 /// @brief Adds a row to a column modulo 2.
@@ -35,16 +79,26 @@ using BPOSDDetectorKey = std::map<QubitCoordinates, std::vector<std::uint64_t>>;
 /// @param row Row to flip.
 ////////////////////////////////////////////////////////////
 static void FlipRow(std::set<std::size_t>& rows, const std::size_t row) {
-  if (!rows.erase(row)) {
-    rows.insert(row);
+  if (!rows.erase(row)) { // Remove row if already in set (modulo 2)
+    rows.insert(row); // Add row if not in set
   }
 }
 
 ////////////////////////////////////////////////////////////
 /// @brief Builds a sparse binary matrix from the rows of its ones.
 ///
-/// @param rowCount Number of rows.
-/// @param columnRows Rows with a 1 in each column, without repeats.
+/// columnRows[j] lists the row indices of the ones in column j. An empty list gives a column of zeros.
+/// For example, {{0, 2}, {1}, {}} with 3 rows gives the matrix
+///
+///     1 0 0
+///     0 1 0
+///     1 0 0
+///
+/// The row indices of a column can be in any order, but must not repeat, because Eigen adds repeated entries as
+/// integers and would store a 2.
+///
+/// @param rowCount Number of rows. Must be larger than every row index in @p columnRows.
+/// @param columnRows Row indices of the ones in each column, without repeats.
 /// @return Compressed matrix with one column per entry of @p columnRows.
 /// @throws std::overflow_error If an index does not fit the index type of the matrix.
 ////////////////////////////////////////////////////////////
@@ -71,23 +125,127 @@ static BPOSDSparseMatrix BuildSparseMatrix(
 ////////////////////////////////////////////////////////////
 /// @brief Collects the detectors that the faults fire.
 ///
+/// The order does not depend on the order of the faults. It is the order in which a code registers its detectors if it
+/// goes round by round and through the check qubits in ascending order, as BivariateBicycleCode does. Decoders built
+/// from the faults and from such a code then have the same rows. The row order affects rounding in belief propagation,
+/// which can change the solution found.
+///
 /// @param faultEvents Faults and their outcomes.
-/// @return Detectors in order of appearance. A detector can appear more than once.
+/// @return Detectors without repeats, sorted by their last round and then by BPOSDDetectorKey.
 ////////////////////////////////////////////////////////////
 static std::vector<Detector> CollectDetectors(const std::vector<FaultEvent>& faultEvents) {
-  std::vector<Detector> detectors;
+  std::map<std::tuple<std::uint64_t, BPOSDDetectorKey, DetectorFamily>, Detector> sortedDetectors;
   for (const FaultEvent& event : faultEvents) {
     if (event.synthetic) {
       continue;
     }
     for (const FaultOutcome& outcome : event.outcomes) {
-      detectors.insert(detectors.end(), outcome.detectors.begin(), outcome.detectors.end());
+      for (const Detector& detector : outcome.detectors) {
+        std::uint64_t lastRound = 0;
+        for (const auto& [qubit, rounds] : detector) {
+          (void)(qubit);
+          for (const std::uint64_t round : rounds) {
+            lastRound = std::max(lastRound, round);
+          }
+        }
+        sortedDetectors.try_emplace(
+            {lastRound, BPOSDDetectorKey(detector.begin(), detector.end()), detector.family}, detector);
+      }
     }
+  }
+  std::vector<Detector> detectors;
+  detectors.reserve(sortedDetectors.size());
+  for (const auto& [key, detector] : sortedDetectors) {
+    (void)(key);
+    detectors.push_back(detector);
   }
   return detectors;
 }
 
-BPOSD::BPOSD(const EncodingBase& encoding, const Noise& noise, const std::string& circuitIdentifier) {
+void ValidateBPOSDSettings(const BPOSDSettings& settings) {
+  if (settings.maximumIterations == 0) {
+    throw std::invalid_argument("ValidateBPOSDSettings: belief propagation needs at least one round.");
+  }
+  if (!(settings.minimumSumScaling >= 0.0) || !(settings.minimumSumScaling <= 1.0)) {
+    throw std::invalid_argument("ValidateBPOSDSettings: the minimum-sum scaling factor must be in [0, 1].");
+  }
+  if ((settings.searchMethod == BPOSDSearchMethod::ORDER_ZERO) != (settings.searchOrder == 0)) {
+    throw std::invalid_argument("ValidateBPOSDSettings: the order must be zero for osd_0 and positive otherwise.");
+  }
+  if ((settings.searchMethod == BPOSDSearchMethod::EXHAUSTIVE) &&
+      (settings.searchOrder > BPOSD_MAXIMUM_EXHAUSTIVE_ORDER)) {
+    throw std::invalid_argument(
+        "ValidateBPOSDSettings: the order of the exhaustive search must not exceed " +
+        std::to_string(BPOSD_MAXIMUM_EXHAUSTIVE_ORDER) + ".");
+  }
+}
+
+BPOSDSettings ParseBPOSDSettings(const std::string& arguments) {
+  BPOSDSettings settings;
+  if (arguments.empty()) {
+    return settings;
+  }
+  const std::vector<std::string> tokens = SplitStringEveryDelimiter(arguments, '|');
+  if (tokens.size() > 5) {
+    throw std::invalid_argument("ParseBPOSDSettings: expected at most five arguments, got '" + arguments + "'.");
+  }
+  const auto rule = std::ranges::find(MESSAGE_RULE_NAMES, tokens[0], &std::pair<BPOSDMessageRule, std::string>::second);
+  if (rule == MESSAGE_RULE_NAMES.end()) {
+    throw std::invalid_argument("ParseBPOSDSettings: unknown message rule '" + tokens[0] + "'; use ms or ps.");
+  }
+  settings.messageRule = rule->first;
+  if (tokens.size() > 1) {
+    const auto method =
+        std::ranges::find(SEARCH_METHOD_NAMES, tokens[1], &std::pair<BPOSDSearchMethod, std::string>::second);
+    if (method == SEARCH_METHOD_NAMES.end()) {
+      throw std::invalid_argument(
+          "ParseBPOSDSettings: unknown search method '" + tokens[1] + "'; use osd_0, osd_e or osd_cs.");
+    }
+    settings.searchMethod = method->first;
+    if (settings.searchMethod == BPOSDSearchMethod::ORDER_ZERO) {
+      settings.searchOrder = 0;
+    }
+  }
+  if (tokens.size() > 2) {
+    settings.searchOrder = ParseSize(tokens[2], "ParseBPOSDSettings order");
+  }
+  if (tokens.size() > 3) {
+    settings.maximumIterations = ParseSize(tokens[3], "ParseBPOSDSettings maximum number of rounds");
+  }
+  if (tokens.size() > 4) {
+    if (settings.messageRule != BPOSDMessageRule::MINIMUM_SUM) {
+      throw std::invalid_argument("ParseBPOSDSettings: only ms takes a scaling factor.");
+    }
+    settings.minimumSumScaling = ParseFloatingPoint(tokens[4], "ParseBPOSDSettings scaling factor");
+  }
+  ValidateBPOSDSettings(settings);
+  return settings;
+}
+
+std::string BuildBPOSDIdentifier(const BPOSDSettings& settings) {
+  const auto rule =
+      std::ranges::find(MESSAGE_RULE_NAMES, settings.messageRule, &std::pair<BPOSDMessageRule, std::string>::first);
+  const auto method =
+      std::ranges::find(SEARCH_METHOD_NAMES, settings.searchMethod, &std::pair<BPOSDSearchMethod, std::string>::first);
+  std::string arguments = rule->second + "|" + method->second + "|" + std::to_string(settings.searchOrder) + "|" +
+      std::to_string(settings.maximumIterations);
+  if (settings.messageRule == BPOSDMessageRule::MINIMUM_SUM) {
+    std::array<char, 32> buffer;
+    // Negative zero is written as 0.
+    const double scaling = ((settings.minimumSumScaling == 0.0) ? 0.0 : settings.minimumSumScaling);
+    const std::to_chars_result result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), scaling);
+    arguments += "|" + std::string(buffer.data(), result.ptr);
+  }
+  return ConstructParameterizedIdentifier("BPOSD", arguments);
+}
+
+BPOSD::BPOSD(
+    const EncodingBase& encoding,
+    const Noise& noise,
+    const std::string& circuitIdentifier,
+    const BPOSDSettings& settings)
+    : settings(settings) {
+  ValidateBPOSDSettings(settings);
   const auto* code = dynamic_cast<const ErrorCorrectionCodeBase*>(&encoding);
   if (code == nullptr) {
     throw std::invalid_argument("BPOSD::BPOSD: the encoding must be an error-correction code.");
@@ -106,16 +264,108 @@ BPOSD::BPOSD(const EncodingBase& encoding, const Noise& noise, const std::string
   }
   matrices = BuildMatrices(code->GetFaultOutcomes(noise, circuitIdentifier), code->GetRegisteredDetectors());
   ComputeColumnProbabilities(noise);
+  BuildSolvers();
 }
 
-BPOSD::BPOSD(const std::vector<FaultEvent>& faultEvents, const Noise& noise)
-    : matrices(BuildMatrices(faultEvents, CollectDetectors(faultEvents))) {
+BPOSD::BPOSD(const std::vector<FaultEvent>& faultEvents, const Noise& noise, const BPOSDSettings& settings)
+    : settings(settings) {
+  ValidateBPOSDSettings(settings);
+  matrices = BuildMatrices(faultEvents, CollectDetectors(faultEvents));
   ComputeColumnProbabilities(noise);
+  BuildSolvers();
 }
+
+BPOSD::BPOSD(const BPOSD& other)
+    : DecoderBase(other),
+      matrices(other.matrices),
+      columnProbabilities(other.columnProbabilities),
+      settings(other.settings) {
+  BuildSolvers();
+}
+
+BPOSD::~BPOSD() = default;
 
 QubitPauliCorrections BPOSD::Decode(const std::vector<Detector>& defects) {
-  (void)(defects);
-  throw std::logic_error("BPOSD::Decode: not implemented.");
+  std::vector<std::vector<std::uint8_t>> syndromes;
+  for (const BPOSDErrorTypeMatrices& errorType : matrices->errorTypes) {
+    syndromes.emplace_back(errorType.rowDetectors.size(), std::uint8_t{0});
+  }
+  for (const Detector& defect : defects) {
+    const BPOSDDetectorKey key(defect.begin(), defect.end());
+    bool isKnown = false;
+    for (std::size_t index = 0; index < matrices->errorTypes.size(); ++index) {
+      const BPOSDErrorTypeMatrices& errorType = matrices->errorTypes[index];
+      if (defect.family != errorType.detectorFamily) {
+        continue;
+      }
+      const auto row = errorType.detectorRows.find(key);
+      if (row != errorType.detectorRows.end()) {
+        syndromes[index][row->second] ^= 1;
+        isKnown = true;
+      }
+    }
+    if (!isKnown) {
+      throw std::invalid_argument("BPOSD::Decode: a fired detector is not known to the decoder.");
+    }
+  }
+
+  QubitPauliCorrections corrections;
+  for (std::size_t index = 0; index < matrices->errorTypes.size(); ++index) {
+    const BPOSDErrorTypeMatrices& errorType = matrices->errorTypes[index];
+    const std::vector<std::uint8_t>& syndrome = syndromes[index];
+    if ((errorType.decodingMatrix.cols() == 0) ||
+        std::none_of(syndrome.begin(), syndrome.end(), [](const std::uint8_t fired) { return fired != 0; })) {
+      continue;
+    }
+    std::set<std::size_t> flippedRows;
+    for (const std::size_t column : FindColumns(index, syndrome)) {
+      for (BPOSDSparseMatrix::InnerIterator entry(errorType.logicalCorrectionMatrix, static_cast<Eigen::Index>(column));
+           entry;
+           ++entry) {
+        FlipRow(flippedRows, static_cast<std::size_t>(entry.row()));
+      }
+    }
+    for (const std::size_t row : flippedRows) {
+      corrections[errorType.rowLogicalQubits[row]].push_back(errorType.correctionLetter);
+    }
+  }
+  return corrections;
+}
+
+std::vector<std::size_t> BPOSD::FindColumns(const std::size_t errorTypeIndex, std::vector<std::uint8_t> syndrome) {
+  BPOSDSolver& solver = solvers.at(errorTypeIndex);
+  ldpc::bp::BpDecoder& beliefPropagation = *solver.beliefPropagation;
+  beliefPropagation.decode(syndrome);
+  const bool useOrderedStatistics = !beliefPropagation.converge;
+  if (useOrderedStatistics) {
+    if (!solver.orderedStatistics) {
+      PrepareOrderedStatistics(solver);
+    }
+    ++orderedStatisticsCount;
+  }
+  const std::vector<std::uint8_t>& solution =
+      (useOrderedStatistics ? solver.orderedStatistics->decode(syndrome, beliefPropagation.log_prob_ratios)
+                            : beliefPropagation.decoding);
+  std::vector<std::size_t> columns;
+  for (std::size_t column = 0; column < solution.size(); ++column) {
+    if (solution[column] == 0) {
+      continue;
+    }
+    columns.push_back(column);
+    // This is a check to ensure that the solution gives the syndrome exactly by flipping syndrome bits
+    // based on the solution obtained and the decoding matrix and checking it equals 0 i.e. De = s
+    for (BPOSDSparseMatrix::InnerIterator entry(
+             matrices->errorTypes[errorTypeIndex].decodingMatrix, static_cast<Eigen::Index>(column));
+         entry;
+         ++entry) {
+      syndrome[static_cast<std::size_t>(entry.row())] ^= 1;
+    }
+  }
+  // The rows can depend on each other, so some syndromes have no solution. The ldpc library does not report this.
+  if (std::any_of(syndrome.begin(), syndrome.end(), [](const std::uint8_t unexplained) { return unexplained != 0; })) {
+    throw std::runtime_error("BPOSD::FindColumns: no combination of the calibrated faults fires these detectors.");
+  }
+  return columns;
 }
 
 std::unique_ptr<DecoderBase> BPOSD::Clone() const {
@@ -124,6 +374,69 @@ std::unique_ptr<DecoderBase> BPOSD::Clone() const {
 
 void BPOSD::RefreshDecoderWeights(const Noise& noise) {
   ComputeColumnProbabilities(noise);
+  for (std::size_t index = 0; index < solvers.size(); ++index) {
+    if (solvers[index].beliefPropagation) {
+      // Ordered statistics decoding refers to the same vector, so this updates both stages.
+      solvers[index].beliefPropagation->channel_probabilities = columnProbabilities[index];
+    }
+  }
+}
+
+void BPOSD::BuildSolvers() {
+  solvers.clear();
+  for (std::size_t index = 0; index < matrices->errorTypes.size(); ++index) {
+    const BPOSDSparseMatrix& decodingMatrix = matrices->errorTypes[index].decodingMatrix;
+    BPOSDSolver& solver = solvers.emplace_back();
+    if (decodingMatrix.cols() == 0) {
+      continue;
+    }
+    solver.matrix = std::make_unique<ldpc::bp::BpSparse>(
+        CheckedIntegerCast<int>(decodingMatrix.rows(), "BPOSD decoding matrix row count"),
+        CheckedIntegerCast<int>(decodingMatrix.cols(), "BPOSD decoding matrix column count"));
+    for (Eigen::Index column = 0; column < decodingMatrix.outerSize(); ++column) {
+      for (BPOSDSparseMatrix::InnerIterator entry(decodingMatrix, column); entry; ++entry) {
+        solver.matrix->insert_entry(entry.row(), entry.col());
+      }
+    }
+    solver.beliefPropagation = std::make_unique<ldpc::bp::BpDecoder>(
+        *solver.matrix,
+        columnProbabilities[index],
+        CheckedIntegerCast<int>(settings.maximumIterations, "BPOSD iteration count"),
+        ((settings.messageRule == BPOSDMessageRule::PRODUCT_SUM) ? ldpc::bp::PRODUCT_SUM : ldpc::bp::MINIMUM_SUM),
+        ldpc::bp::PARALLEL,
+        settings.minimumSumScaling,
+        1,
+        ldpc::bp::NULL_INT_VECTOR,
+        0,
+        false,
+        // The default guesses from the length of the input, which is ambiguous for a square matrix.
+        ldpc::bp::SYNDROME);
+  }
+}
+
+void BPOSD::PrepareOrderedStatistics(BPOSDSolver& solver) const {
+  ldpc::bp::BpSparse& matrix = *solver.matrix;
+  const auto rowCount = static_cast<std::size_t>(matrix.m);
+  const auto columnCount = static_cast<std::size_t>(matrix.n);
+  std::size_t order = settings.searchOrder;
+  // The rank is at most the number of rows, so it only matters for matrices with few more columns than rows.
+  if (columnCount < rowCount + order) {
+    Mod2Matrix dense = Mod2Matrix::Zero(matrix.m, matrix.n);
+    for (int column = 0; column < matrix.n; ++column) {
+      for (const auto& entry : matrix.iterate_column(column)) {
+        dense(entry.row_index, column) = 1;
+      }
+    }
+    order = std::min(order, columnCount - Mod2Rank(dense));
+  }
+  ldpc::osd::OsdMethod method = ldpc::osd::OSD_0;
+  if (order > 0) {
+    method =
+        ((settings.searchMethod == BPOSDSearchMethod::EXHAUSTIVE) ? ldpc::osd::EXHAUSTIVE
+                                                                  : ldpc::osd::COMBINATION_SWEEP);
+  }
+  solver.orderedStatistics = std::make_unique<ldpc::osd::OsdDecoder>(
+      matrix, method, static_cast<int>(order), solver.beliefPropagation->channel_probabilities);
 }
 
 std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
@@ -164,11 +477,19 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
   }
 
   for (BPOSDErrorTypeMatrices& errorType : result->errorTypes) {
-    std::map<BPOSDDetectorKey, std::size_t> detectorRows;
+    // The rows keep the order of the detectors. For an encoding, this is the order in which it registered them. A
+    // detector can be listed more than once, but gets only one row.
     for (const Detector& detector : detectors) {
-      if ((detector.family == errorType.detectorFamily) &&
-          detectorRows.emplace(BPOSDDetectorKey(detector.begin(), detector.end()), errorType.rowDetectors.size())
-              .second) {
+      if (detector.family != errorType.detectorFamily) {
+        continue;
+      }
+      // Row of detector is recorded with .size() as new detectors are added at the largest index
+      // which is equal to the current size
+      const bool isNew =
+          errorType.detectorRows
+              .try_emplace(BPOSDDetectorKey(detector.begin(), detector.end()), errorType.rowDetectors.size())
+              .second;
+      if (isNew) {
         errorType.rowDetectors.push_back(detector);
       }
     }
@@ -176,7 +497,7 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
     std::map<QubitCoordinates, std::size_t> logicalRows;
     for (const FaultOutcome* outcome : sources) {
       for (const auto& [logicalQubit, letters] : outcome->observables) {
-        if (std::find(letters.begin(), letters.end(), errorType.correctionLetter) != letters.end()) {
+        if (std::ranges::contains(letters, errorType.correctionLetter)) {
           logicalRows.emplace(logicalQubit, 0);
         }
       }
@@ -192,6 +513,9 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
 
     // Outcomes with the same detectors but different logical flips stay in separate columns. Merging them would lose
     // the information about which correction to apply.
+    // columns maps {detector rows, logical rows} to a column index. columnDetectorRows[j] and columnLogicalRows[j] list
+    // the rows of the ones in column j of the decoding matrix and of the logical correction matrix.
+    // i.e. they're basically a list of the columns in the form of the index of the 1s in the column
     std::map<std::pair<std::vector<std::size_t>, std::vector<std::size_t>>, std::size_t> columns;
     std::vector<std::vector<std::size_t>> columnDetectorRows;
     std::vector<std::vector<std::size_t>> columnLogicalRows;
@@ -201,8 +525,8 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
         if (detector.family != errorType.detectorFamily) {
           continue;
         }
-        const auto row = detectorRows.find(BPOSDDetectorKey(detector.begin(), detector.end()));
-        if (row == detectorRows.end()) {
+        const auto row = errorType.detectorRows.find(BPOSDDetectorKey(detector.begin(), detector.end()));
+        if (row == errorType.detectorRows.end()) {
           throw std::runtime_error("BPOSD::BuildMatrices: a fault fires a detector that is not registered.");
         }
         FlipRow(firedRows, row->second);

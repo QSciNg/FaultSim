@@ -104,9 +104,10 @@ class MetricSeriesStyles {
     ////////////////////////////////////////////////////////////
     /// @brief Initializes semantic styles with optional additional decoder distinctions.
     ///
-    /// @param compareDecoders Whether multiple decoders are configured.
+    /// @param decoders Configured decoders. With more than one, each has its own line pattern.
+    /// @throws std::invalid_argument If a decoder is unknown.
     ////////////////////////////////////////////////////////////
-    explicit MetricSeriesStyles(bool compareDecoders = false);
+    explicit MetricSeriesStyles(const std::vector<std::string>& decoders = {});
 
     ////////////////////////////////////////////////////////////
     /// @brief Registers one circuit/noise/encoding/backend context before rendering.
@@ -134,13 +135,13 @@ class MetricSeriesStyles {
     /// @param noise Registered noise scheme.
     /// @param encoding Registered encoding and distance.
     /// @param simulator Registered simulation backend.
-    /// @param decoder NATIVE or minimum-weight perfect matching (MWPM) decoder identifier.
+    /// @param decoder Decoder identifier.
     /// @param estimator Normalized importance sampling (NIS), importance sampling (IS), regression importance
     ///        sampling (RIS), or empty for direct results.
     /// @param darkMode Whether to use shades suitable for a dark background.
     /// @return Channel/backend color, comparison dash type, and encoding point type.
-    /// @throws std::invalid_argument If the context was not registered or @p decoder is neither NATIVE nor an MWPM
-    ///         decoder.
+    /// @throws std::invalid_argument If the context was not registered, @p decoder is unknown, or decoders are
+    ///         compared and it was not among those configured.
     ////////////////////////////////////////////////////////////
     MetricSeriesStyle Get(
         const std::string& circuit,
@@ -156,6 +157,15 @@ class MetricSeriesStyles {
     /// @brief Whether the configured comparison distinguishes multiple decoders.
     ////////////////////////////////////////////////////////////
     bool compareDecoders;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Position of each decoder's line pattern: NATIVE, the MWPM modes, then other configured decoders sorted.
+    ////////////////////////////////////////////////////////////
+    std::map<std::string, int> decoderPatterns{
+        {"NATIVE", 0},
+        {"MWPM", 1},
+        {"MWPM(UniformGeneral)", 2},
+        {"MWPM(UniformPauli)", 3}};
 
     ////////////////////////////////////////////////////////////
     /// @brief Context key ordered as circuit, noise, encoding family, and simulator.

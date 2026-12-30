@@ -972,18 +972,15 @@ MetricSeriesStyle MetricSeriesStyles::Get(
     color = RGBtoHEX(HSVtoRGB({hue, 0.45 + 0.45 * rank, darkMode ? 1.0 - 0.22 * rank : 0.9 - 0.35 * rank}));
   }
   const auto normalizedDecoder = Decoding::ConstructDecoderIdentifier(decoder);
-  const auto decoderFamily = ParseParameterizedIdentifier(normalizedDecoder).first;
-  if (decoderFamily != "MWPM" && normalizedDecoder != "NATIVE") {
+  if (compareDecoders && !decoderPatterns.contains(normalizedDecoder)) {
     throw std::invalid_argument("MetricSeriesStyles: unsupported decoder " + decoder);
   }
   const auto pattern = patterns.find({family, (separator == std::string::npos) ? "" : noise.substr(separator)});
   const std::map<std::string, int> estimators{{"", 0}, {"NIS", 0}, {"IS", 1}, {"RIS", 2}};
   const int patternIndex = static_cast<int>(std::distance(patterns.begin(), pattern)) +
       static_cast<int>(patterns.size()) * estimators.at(estimator);
-  const std::map<std::string, int> decoderPatterns{
-      {"NATIVE", 0}, {"MWPM", 1}, {"MWPM(UniformGeneral)", 2}, {"MWPM(UniformPauli)", 3}};
-  const int dash =
-      1 + patternIndex * (compareDecoders ? 4 : 1) + (compareDecoders ? decoderPatterns.at(normalizedDecoder) : 0);
+  const int dash = 1 + patternIndex * (compareDecoders ? static_cast<int>(decoderPatterns.size()) : 1) +
+      (compareDecoders ? decoderPatterns.at(normalizedDecoder) : 0);
   const std::array<int, 6> markers{7, 5, 9, 13, 11, 3};
   const auto encodingIndex = static_cast<std::size_t>(std::distance(encodings.begin(), encodings.find(family)));
   int marker = markers[encodingIndex % markers.size()];
@@ -995,7 +992,7 @@ MetricSeriesStyle MetricSeriesStyles::Get(
 }
 
 MetricSeriesStyles BuildMetricSeriesStyles(const Configurator& cfg) {
-  MetricSeriesStyles styles(cfg.decoders.size() > 1);
+  MetricSeriesStyles styles(cfg.decoders);
   for (const auto& parent : cfg.circuitConfigs) {
     auto circuits = Circuit::GetComponentCircuitConfigurations(parent);
     circuits.push_back(parent);
@@ -1871,7 +1868,16 @@ void ComposePlotFrames(
   }
 }
 
-MetricSeriesStyles::MetricSeriesStyles(bool compareDecoders) : compareDecoders(compareDecoders) {
+MetricSeriesStyles::MetricSeriesStyles(const std::vector<std::string>& decoders)
+    : compareDecoders(decoders.size() > 1) {
+  std::set<std::string> identifiers;
+  for (const std::string& decoder : decoders) {
+    identifiers.insert(Decoding::ConstructDecoderIdentifier(decoder));
+  }
+  for (const std::string& identifier : identifiers) {
+    // Has no effect for the decoders that already have a pattern.
+    decoderPatterns.emplace(identifier, static_cast<int>(decoderPatterns.size()));
+  }
 }
 
 RenderScratch::RenderScratch() : RenderScratch(std::filesystem::absolute(LOGGING_PATH / "Temporary")) {

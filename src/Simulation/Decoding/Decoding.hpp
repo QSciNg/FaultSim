@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "BPOSD.hpp"
 #include "DecoderBase.hpp"
 #include "MWPM.hpp"
 
@@ -30,7 +31,8 @@ inline constexpr std::string NATIVE_DECODER_IDENTIFIER = "NATIVE";
 ////////////////////////////////////////////////////////////
 /// @brief Decoder submodule names that own clearable decoder artifacts.
 ////////////////////////////////////////////////////////////
-inline const std::array<std::string, 1> DECODING_SUBMODULES = {
+inline const std::array<std::string, 2> DECODING_SUBMODULES = {
+    "BPOSD",
     "MWPM",
 };
 
@@ -195,14 +197,16 @@ class Decoding {
     /// @brief Constructs a standardized decoder identifier.
     ///
     /// Maps case-insensitive native/none aliases to the native sentinel and validates
-    /// MWPM modes. Bare MWPM and MWPM(Adaptive) share the MWPM identifier.
+    /// MWPM modes. Bare MWPM and MWPM(Adaptive) share the MWPM identifier. BPOSD, the belief propagation with ordered
+    /// statistics decoder, is written with all its settings, so that bare BPOSD becomes BPOSD(ms|osd_cs|7|10000|0).
     /// Other registered names are preserved, with optional filename sanitization.
     ///
     /// @param decoderName Registered decoder name or native-correction identifier.
     /// @param filesystemSafe Whether to sanitize the identifier for path usage.
     /// @return A string representing the unique decoder identifier.
     /// @throws std::invalid_argument If @p decoderName is neither a native/none alias nor a decoder family listed in
-    ///         DECODING_SUBMODULES (the family name is case-sensitive), or names an unknown MWPM mode.
+    ///         DECODING_SUBMODULES (the family name is case-sensitive), or names an unknown MWPM mode or
+    ///         invalid BPOSD settings.
     ////////////////////////////////////////////////////////////
     static std::string ConstructDecoderIdentifier(const std::string& decoderName, bool filesystemSafe = false);
 

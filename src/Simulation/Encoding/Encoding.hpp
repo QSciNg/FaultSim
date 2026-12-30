@@ -128,7 +128,7 @@ class Encoding {
     /// @brief Filters requested decoders against an encoding's registered capabilities.
     ///
     /// Normalizes names for lookup while retaining the original spelling, order and multiplicity.
-    /// All registered minimum-weight perfect matching (MWPM) modes use the encoding's MWPM family capability.
+    /// The arguments of a decoder are ignored, so an encoding supports either every mode of it or none.
     /// Drops registered decoders the encoding does not list. Does not initialize the encoding or construct decoders.
     ///
     /// @param encoding Concrete encoding whose registered identifiers are checked.

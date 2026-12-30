@@ -483,8 +483,7 @@ bool EncodingBase::CheckDecoderSupport(const std::vector<std::string>& decoderId
   bool supportsNonNativeDecoder = false;
   for (const auto& decoderIdentifier : decoderIdentifiers) {
     const auto canonical = Decoding::ConstructDecoderIdentifier(decoderIdentifier);
-    const auto [family, argument] = ParseParameterizedIdentifier(canonical);
-    const bool isSupported = supportedDecoderIdentifiers.contains((family == "MWPM") ? family : canonical);
+    const bool isSupported = supportedDecoderIdentifiers.contains(ParseParameterizedIdentifier(canonical).first);
     if (canonical != NATIVE_DECODER_IDENTIFIER && isSupported) {
       supportsNonNativeDecoder = true;
     }
