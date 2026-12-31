@@ -36,7 +36,8 @@ double ActiveDecoderNoiseParameter(const Noise& noise) {
 DecoderFaultProbabilityContext BuildDecoderFaultProbabilities(
     const Noise& noise,
     DecoderFaultModelMode mode,
-    const std::vector<DecoderColumnDescriptor>& descriptors) {
+    const std::vector<DecoderColumnDescriptor>& descriptors,
+    const std::optional<double> assumedNoiseParameter) {
   DecoderFaultProbabilityContext context;
   context.topologyCoversActiveLocalization = true;
   const auto& localizedSchedule = noise.localization().GetEncodedLocalizedSchedule();
@@ -51,9 +52,10 @@ DecoderFaultProbabilityContext BuildDecoderFaultProbabilities(
     topologyEventKeys.insert(DecoderFaultEventKey(descriptor.circuitLocation, descriptor.operationLabel));
   }
 
-  const double noiseParameter =
+  const double activeNoiseParameter =
       ((mode == DecoderFaultModelMode::ADAPTIVE) ? ActiveDecoderNoiseParameter(noise)
                                                  : std::get<0>(noise.localization().GetNoiseParameter()));
+  const double noiseParameter = assumedNoiseParameter.value_or(activeNoiseParameter);
   for (std::size_t siteIndex = 0; siteIndex < localizedSchedule.size(); ++siteIndex) {
     const auto& [circuitLocation, channelIndex] = localizedSchedule[siteIndex];
     const double configuredPhysicalMetricValue = localizedMultipliers[siteIndex];

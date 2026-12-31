@@ -8,7 +8,7 @@
 /// - The matrices of the [[18,4,4]] and [[72,12,6]] bivariate bicycle codes against their calibrated faults
 /// - Decoding of every calibrated fault, and of several faults at once with both decoding stages
 /// - Ordered statistics decoding against a search of every solution of small matrices
-/// - Changed noise, copies of the decoder and reuse of the saved calibration
+/// - Changed noise, an assumed error rate, copies of the decoder and reuse of the saved calibration
 /// - Logical qubits in Y, which combine two calibrations
 /// - Rejected detectors, logical flips, noise, logical gates and settings
 /// - Decoder names, and decoding through the Decoding class
@@ -558,6 +558,32 @@ TEST_P(BPOSDCodeTest, RefreshKeepsMatricesAndCalibration) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief With an assumed error rate, the probabilities are those at that rate, whatever rate is simulated.
+///
+/// Neither building nor refreshing the decoder changes the simulated rate.
+////////////////////////////////////////////////////////////
+TEST_P(BPOSDCodeTest, AssumesAGivenErrorRate) {
+  const auto [name, logicalQubitCount, checkCount] = GetParam();
+  (void)(checkCount);
+  Encoding encoding("BivariateBicycleCode(" + name + "|1)");
+  Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 2e-2, 2});
+  noise.localization().UpdateNoiseParameter(1e-3, 0);
+  InitializeCode(encoding, noise, logicalQubitCount, "Z");
+  const BPOSDTestAccess expected(encoding(), noise, "Test");
+  BPOSDSettings settings;
+  settings.assumedErrorRate = 1e-3;
+  for (const double rate : {2e-2, 1e-3}) {
+    noise.localization().UpdateNoiseParameter(rate, 0);
+    BPOSDTestAccess decoder(encoding(), noise, "Test", settings);
+    EXPECT_EQ(decoder.columnProbabilities, expected.columnProbabilities);
+    noise.localization().UpdateNoiseParameter(5e-3, 0);
+    decoder.RefreshDecoderWeights(noise);
+    EXPECT_EQ(decoder.columnProbabilities, expected.columnProbabilities);
+    EXPECT_EQ(std::get<0>(noise.localization().GetNoiseParameter()), 5e-3);
+  }
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Every calibrated fault on its own is decoded to its own logical flips.
 ///
 /// No two faults with the same detectors differ in their logical flips, so a fault that is more likely than any
@@ -937,7 +963,9 @@ TEST(BPOSDTest, ReadsAndWritesDecoderNames) {
       {"BPOSD(ms|osd_0)", "BPOSD(ms|osd_0|0|10000|0)"},
       {"BPOSD(ms|osd_e|15|20|0.625)", "BPOSD(ms|osd_e|15|20|0.625)"},
       {"BPOSD(ms|osd_cs|60|1|1.0)", "BPOSD(ms|osd_cs|60|1|1)"},
-      {"BPOSD(ps)", "BPOSD(ps|osd_cs|7|10000)"}};
+      {"BPOSD(ms|osd_cs|7|10000|0|2e-3)", "BPOSD(ms|osd_cs|7|10000|0|0.002)"},
+      {"BPOSD(ps)", "BPOSD(ps|osd_cs|7|10000)"},
+      {"BPOSD(ps|osd_cs|7|100||0.01)", "BPOSD(ps|osd_cs|7|100||0.01)"}};
   for (const auto& [name, canonicalName] : canonicalNames) {
     SCOPED_TRACE(name);
     EXPECT_EQ(Decoding::ConstructDecoderIdentifier(name), canonicalName);
@@ -964,7 +992,14 @@ TEST(BPOSDTest, ReadsAndWritesDecoderNames) {
         "ms|osd_cs|7|10|1.5",
         "ms|osd_cs|7|10|nan",
         "ps|osd_cs|7|10|0",
-        "ms|osd_cs|7|10|0|0"}) {
+        "ps|osd_cs|7|10|",
+        "ps|osd_cs|7|10|0|0.01",
+        "ms|osd_cs|7|10|0|0",
+        "ms|osd_cs|7|10|0|1",
+        "ms|osd_cs|7|10|0|-0.01",
+        "ms|osd_cs|7|10|0|nan",
+        "ms|osd_cs|7|10|0|",
+        "ms|osd_cs|7|10|0|0.01|0"}) {
     SCOPED_TRACE(arguments);
     EXPECT_THROW(ParseBPOSDSettings(arguments), std::invalid_argument);
     EXPECT_THROW(Decoding({"BPOSD(" + arguments + ")"}), std::invalid_argument);
@@ -1257,6 +1292,25 @@ TEST(BPOSDTest, CorrectsSingleFaultsInTheSurfaceCodeCircuit) {
       }
     }
   }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief At a high simulated rate, BPOSD only corrects every single fault if it assumes a low rate.
+///
+/// Experiments simulate at a high rate and reweight the results to lower ones, where single faults matter most.
+////////////////////////////////////////////////////////////
+TEST(BPOSDTest, CorrectsSingleFaultsAtAHighRateIfItAssumesALowRate) {
+  Encoding encoding("RotatedSurfaceCode(3)");
+  Noise noise("Depolarizing[CircuitLevel(1)]", {5e-2, 5e-2, 1});
+  InitializeOneQubitCode(encoding(), noise, 'Z', true, "Memory(+Z)", true);
+  noise.localization().Initialize(encoding, noise);
+  noise.localization().UpdateNoiseParameter(5e-2, 0);
+  const std::string lowRate = "BPOSD(ms|osd_cs|7|10000|0|0.001)";
+  const auto [runCount, wrongCounts] =
+      CountUncorrectedFaults(encoding(), noise, "Memory(+Z)", {"BPOSD", lowRate});
+  EXPECT_GT(runCount, 0U);
+  EXPECT_GT(wrongCounts.at("BPOSD(ms|osd_cs|7|10000|0)"), 0U);
+  EXPECT_EQ(wrongCounts.at(lowRate), 0U);
 }
 
 ////////////////////////////////////////////////////////////

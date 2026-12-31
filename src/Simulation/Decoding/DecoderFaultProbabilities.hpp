@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -104,6 +105,8 @@ double ActiveDecoderNoiseParameter(const Noise& noise);
 /// @param noise Active noise model whose localization schedule is initialized.
 /// @param mode Decoder probability policy.
 /// @param descriptors Decoder columns whose coverage of the active operations is recorded in the result.
+/// @param assumedNoiseParameter Noise parameter to use instead of the active one. It has no effect on noise with
+///        absolute rates. The noise itself does not change.
 /// @return Lookup used by ResolveDecoderColumnProbability().
 /// @throws std::invalid_argument If a sampling probability is nonfinite or outside [0, 1].
 /// @throws std::runtime_error If the localized schedule and its multipliers differ in size.
@@ -111,7 +114,8 @@ double ActiveDecoderNoiseParameter(const Noise& noise);
 DecoderFaultProbabilityContext BuildDecoderFaultProbabilities(
     const Noise& noise,
     DecoderFaultModelMode mode,
-    const std::vector<DecoderColumnDescriptor>& descriptors);
+    const std::vector<DecoderColumnDescriptor>& descriptors,
+    std::optional<double> assumedNoiseParameter = std::nullopt);
 
 ////////////////////////////////////////////////////////////
 /// @brief Resolves the current probability of one decoder column.

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,6 +118,15 @@ struct BPOSDSettings {
     double minimumSumScaling = 0.0;
 
     ////////////////////////////////////////////////////////////
+    /// @brief Error rate for which the column probabilities are computed, in (0, 1). None selects the simulated rate.
+    ///
+    /// It is a value of the physical metric, such as those between MinPhysicalMetric and MaxPhysicalMetric. FaultSim
+    /// simulates at a high rate and reweights the results to lower ones, so without this setting the results at every
+    /// rate are those of a decoder that assumes the high rate. A rate near or below those of interest is better.
+    ////////////////////////////////////////////////////////////
+    std::optional<double> assumedErrorRate = std::nullopt;
+
+    ////////////////////////////////////////////////////////////
     /// @brief Compares every setting.
     ///
     /// @param other Settings to compare with.
@@ -129,8 +139,8 @@ struct BPOSDSettings {
 /// @brief Checks that the settings can be used.
 ///
 /// @param settings Settings to check.
-/// @throws std::invalid_argument If the number of rounds is zero, the scaling factor is outside [0, 1], or the order
-///         does not suit the search method.
+/// @throws std::invalid_argument If the number of rounds is zero, the scaling factor is outside [0, 1], the order does
+///         not suit the search method, or the assumed error rate is outside (0, 1).
 ////////////////////////////////////////////////////////////
 void ValidateBPOSDSettings(const BPOSDSettings& settings);
 
@@ -138,8 +148,9 @@ void ValidateBPOSDSettings(const BPOSDSettings& settings);
 /// @brief Reads the settings from the arguments of a decoder name.
 ///
 /// The arguments are separated by '|', in this order: the message rule (ms or ps), the search method (osd_0, osd_e or
-/// osd_cs), its order, the maximum number of rounds, and the scaling factor of ms. Arguments left out at the end take
-/// their default values, except that the order of osd_0 is 0.
+/// osd_cs), its order, the maximum number of rounds, the scaling factor of ms, and the assumed error rate. Arguments
+/// left out at the end take their default values, except that the order of osd_0 is 0. The scaling factor of ps must be
+/// empty, as in ps|osd_cs|7|100||0.002.
 ///
 /// @param arguments Text between the brackets of the decoder name. Empty selects the default settings.
 /// @return Valid settings.
@@ -151,6 +162,7 @@ BPOSDSettings ParseBPOSDSettings(const std::string& arguments);
 ////////////////////////////////////////////////////////////
 /// @brief Writes the decoder name with every setting, such as BPOSD(ms|osd_cs|7|10000|0).
 ///
+/// The assumed error rate is only written if there is one, as in BPOSD(ms|osd_cs|7|10000|0|0.002).
 /// Settings with the same effect give the same name, since ps is written without a scaling factor.
 ///
 /// @param settings Valid settings.

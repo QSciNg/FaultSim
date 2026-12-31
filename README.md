@@ -146,7 +146,9 @@ logical result can be read out despite the errors that occurred.
   `BivariateBicycleCode` and for `RotatedSurfaceCode` without logical gates. `BPOSD(ms|osd_cs|7|10000|0)` spells out
   the default settings: minimum-sum messages (or `ps` for product-sum), a combination-sweep search (or `osd_e`,
   `osd_0`) and its order, the maximum number of rounds, and the minimum-sum scaling factor, where 0 varies it by round.
-  Settings can be left out from the end
+  Settings can be left out from the end. A sixth one, as in `BPOSD(ms|osd_cs|7|10000|0|0.002)`, is the error rate that
+  the decoder assumes. Without it, the decoder assumes the high rate at which FaultSim simulates, which makes the
+  logical error rates at low physical error rates too high. Choose a rate near or below those of interest
 - **`Native`**: the encoding's own recovery. The Steane code uses its syndrome lookup table and the repetition code
   a minimum-weight correction. `None`, and the codes that only detect errors (`FourTwoTwoCode` and `CliNR`), do no
   decoding and report their results under `Native`.

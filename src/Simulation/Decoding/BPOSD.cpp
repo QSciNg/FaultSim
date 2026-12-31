@@ -252,6 +252,9 @@ void ValidateBPOSDSettings(const BPOSDSettings& settings) {
   if ((settings.searchMethod == BPOSDSearchMethod::ORDER_ZERO) != (settings.searchOrder == 0)) {
     throw std::invalid_argument("ValidateBPOSDSettings: the order must be zero for osd_0 and positive otherwise.");
   }
+  if (settings.assumedErrorRate && (!(*settings.assumedErrorRate > 0.0) || !(*settings.assumedErrorRate < 1.0))) {
+    throw std::invalid_argument("ValidateBPOSDSettings: the assumed error rate must be in (0, 1).");
+  }
   if ((settings.searchMethod == BPOSDSearchMethod::EXHAUSTIVE) &&
       (settings.searchOrder > BPOSD_MAXIMUM_EXHAUSTIVE_ORDER)) {
     throw std::invalid_argument(
@@ -266,8 +269,8 @@ BPOSDSettings ParseBPOSDSettings(const std::string& arguments) {
     return settings;
   }
   const std::vector<std::string> tokens = SplitStringEveryDelimiter(arguments, '|');
-  if (tokens.size() > 5) {
-    throw std::invalid_argument("ParseBPOSDSettings: expected at most five arguments, got '" + arguments + "'.");
+  if (tokens.size() > 6) {
+    throw std::invalid_argument("ParseBPOSDSettings: expected at most six arguments, got '" + arguments + "'.");
   }
   const auto rule = std::ranges::find(MESSAGE_RULE_NAMES, tokens[0], &std::pair<BPOSDMessageRule, std::string>::second);
   if (rule == MESSAGE_RULE_NAMES.end()) {
@@ -293,10 +296,14 @@ BPOSDSettings ParseBPOSDSettings(const std::string& arguments) {
     settings.maximumIterations = ParseSize(tokens[3], "ParseBPOSDSettings maximum number of rounds");
   }
   if (tokens.size() > 4) {
-    if (settings.messageRule != BPOSDMessageRule::MINIMUM_SUM) {
+    if (settings.messageRule == BPOSDMessageRule::MINIMUM_SUM) {
+      settings.minimumSumScaling = ParseFloatingPoint(tokens[4], "ParseBPOSDSettings scaling factor");
+    } else if (!tokens[4].empty() || (tokens.size() == 5)) {
       throw std::invalid_argument("ParseBPOSDSettings: only ms takes a scaling factor.");
     }
-    settings.minimumSumScaling = ParseFloatingPoint(tokens[4], "ParseBPOSDSettings scaling factor");
+  }
+  if (tokens.size() > 5) {
+    settings.assumedErrorRate = ParseFloatingPoint(tokens[5], "ParseBPOSDSettings assumed error rate");
   }
   ValidateBPOSDSettings(settings);
   return settings;
@@ -309,12 +316,18 @@ std::string BuildBPOSDIdentifier(const BPOSDSettings& settings) {
       std::ranges::find(SEARCH_METHOD_NAMES, settings.searchMethod, &std::pair<BPOSDSearchMethod, std::string>::first);
   std::string arguments = rule->second + "|" + method->second + "|" + std::to_string(settings.searchOrder) + "|" +
       std::to_string(settings.maximumIterations);
-  if (settings.messageRule == BPOSDMessageRule::MINIMUM_SUM) {
+  const auto WriteNumber = [](const double value) {
     std::array<char, 32> buffer;
+    const std::to_chars_result result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+    return std::string(buffer.data(), result.ptr);
+  };
+  if (settings.messageRule == BPOSDMessageRule::MINIMUM_SUM) {
     // Negative zero is written as 0.
-    const double scaling = ((settings.minimumSumScaling == 0.0) ? 0.0 : settings.minimumSumScaling);
-    const std::to_chars_result result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), scaling);
-    arguments += "|" + std::string(buffer.data(), result.ptr);
+    arguments += "|" + WriteNumber((settings.minimumSumScaling == 0.0) ? 0.0 : settings.minimumSumScaling);
+  }
+  if (settings.assumedErrorRate) {
+    arguments += ((settings.messageRule == BPOSDMessageRule::MINIMUM_SUM) ? "|" : "||");
+    arguments += WriteNumber(*settings.assumedErrorRate);
   }
   return ConstructParameterizedIdentifier("BPOSD", arguments);
 }
@@ -674,8 +687,8 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
 }
 
 void BPOSD::ComputeColumnProbabilities(const Noise& noise) {
-  const DecoderFaultProbabilityContext context =
-      BuildDecoderFaultProbabilities(noise, DecoderFaultModelMode::ADAPTIVE, matrices->outcomeDescriptors);
+  const DecoderFaultProbabilityContext context = BuildDecoderFaultProbabilities(
+      noise, DecoderFaultModelMode::ADAPTIVE, matrices->outcomeDescriptors, settings.assumedErrorRate);
   if (!context.topologyCoversActiveLocalization) {
     throw std::runtime_error("BPOSD::ComputeColumnProbabilities: the noise has a fault that was not calibrated.");
   }
