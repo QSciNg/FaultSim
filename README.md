@@ -308,7 +308,8 @@ Resolution = 73
 # Reuse reference samples at other physical strengths via rejection sampling.
 UseRejectionSampling = True
 
-# Adaptively sample fault counts and model the intervening values.
+# Adaptively sample fault counts and model the intervening values. False samples every likely fault count instead (or
+# every one in the range below) and uses the measured values, so the results do not depend on how well the model fits.
 InterpolateFaultCounts = True
 
 # CliNR/FourTwoTwo: fault configurations one run may try before its unaccepted initializations stop.

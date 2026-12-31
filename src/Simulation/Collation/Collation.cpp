@@ -180,6 +180,10 @@ std::string BuildCollationSettings(
   for (const auto& estimator : estimators) {
     settings << ' ' << std::quoted(estimator);
   }
+  if (!interpolateFaultCounts) {
+    // Marks collations that use the measured strata. Those from before that used the fitted curve.
+    settings << " measured-strata";
+  }
   return settings.str();
 }
 
@@ -1320,10 +1324,25 @@ void CollateData(
       }
     }
 
-    const bool poolStrata =
-        ((Encoding::UsesBoundedStretchedModel(encodingScheme) && !encodingSupportsRejection && !protectedFidelity) ||
-         pooledProtected);
     const bool strengthDependent = experiment.UsesStrengthDependentModel(decoderName, circuitConfig);
+    // Coherent noise protects more fault counts than the code corrects, and its fits do not use the measured strata.
+    const bool coherent = std::ranges::any_of(
+        pointScalingExponents, [](const auto& point) { return (GetBoundedProtectedRange(1, point.second) > 1); });
+    const bool useMeasuredStrata =
+        (experiment.SamplesEveryLikelyFaultCount() && Encoding::UsesBoundedStretchedModel(encodingScheme) &&
+         !strengthDependent && !coherent);
+    // Pooling keeps the estimate with the lowest variance, which at low failure rates is often the one with the fewest
+    // failures. That would bias the measured strata, so each point uses its own.
+    const bool poolStrata =
+        ((Encoding::UsesBoundedStretchedModel(encodingScheme) && !encodingSupportsRejection && !protectedFidelity &&
+          !useMeasuredStrata) ||
+         pooledProtected);
+    if (useMeasuredStrata) {
+      for (auto& [key, state] : pointSourceStates) {
+        (void)(key);
+        state += ":measured-strata";
+      }
+    }
     if (poolStrata || strengthDependent) {
       std::set<std::string> dataSets;
       for (const auto& [key, dataSet] : pointDataSets) {
@@ -1420,7 +1439,8 @@ void CollateData(
             protectedFidelity ? std::optional<double>(meanFaultProbabilities.at(channelKey)) : std::nullopt,
             samples,
             &logicalDrawsByEstimator[estimator],
-            &measuredStrataPointsByEstimator[estimator]);
+            &measuredStrataPointsByEstimator[estimator],
+            useMeasuredStrata);
         (void)parameterInfo;
         for (auto& [physicalMetricKey, estimatorStats] : logicalEstimatorStats) {
           estimatorStatsByPhysicalMetric[physicalMetricKey] = std::move(estimatorStats);

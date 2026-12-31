@@ -827,6 +827,10 @@ bool Experiment::HasFixedFaultTypeRatios() const {
   return circuit().noise.localization().HasFixedFaultTypeRatios(circuit().noise);
 }
 
+bool Experiment::SamplesEveryLikelyFaultCount() const {
+  return !interpolateFaultCounts;
+}
+
 bool Experiment::UsesStrengthDependentModel(
     const std::string& decoderIdentifier,
     const std::string& circuitIdentifier) const {
@@ -1145,8 +1149,10 @@ ModelDataResult Experiment::ModelData(
     const std::optional<double> meanFaultProbability,
     const std::map<std::size_t, std::pair<double, std::optional<double>>>& stratumSamples,
     std::map<std::int64_t, std::vector<double>>* logicalDraws,
-    std::set<std::int64_t>* measuredStrataPoints) const {
+    std::set<std::int64_t>* measuredStrataPoints,
+    const bool useMeasuredStrata) const {
   FidelityFitRequest request;
+  request.useMeasuredStrata = useMeasuredStrata;
   request.faultData = faultData;
   request.faultCountFitWeights = std::move(faultCountFitWeights);
   request.faultCounts = faultCounts;

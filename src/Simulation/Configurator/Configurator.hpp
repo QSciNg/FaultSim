@@ -408,7 +408,7 @@ class Configurator {
 
     ////////////////////////////////////////////////////////////
     /// @brief If true, endpoint/bisection adaptive fault-count search (@c InterpolateFaultCounts);
-    /// if false, seed fault counts from @c P(k) mass at @c ConfidenceLevel / 100.
+    /// if false, seed fault counts from @c P(k) mass at @c ConfidenceLevel / 100 and collate their measured values.
     ////////////////////////////////////////////////////////////
     bool interpolateFaultCounts;
 

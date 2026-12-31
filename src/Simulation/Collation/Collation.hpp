@@ -152,6 +152,10 @@ void Collation(
 /// location keeps fixed fault-type ratios (which also pools its acceptance counts), fit one curve to strata pooled
 /// across points (PoolStrataAcrossStrengths()). Where Experiment::UsesStrengthDependentModel() holds, one
 /// strength-dependent curve covers every point (FitStrengthDependentModel()). Other encodings fit each point alone.
+/// If every likely fault count was sampled (Experiment::SamplesEveryLikelyFaultCount()), the bounded model's curve only
+/// covers the counts without data, and the sampled ones use their measured values (GetMeasuredStrataPredictor()). Each
+/// point then uses its own strata instead of pooled ones. This does not apply to coherent noise and to the
+/// strength-dependent curve.
 /// Each fit's endpoint is the largest imported fault count with accepted trials. NIS may instead take a measured
 /// full-fault endpoint from reference statistics that share the target's conditional fault distribution, and an
 /// NIS endpoint whose accepted signed weights cancel exactly is assumed to follow the model's tail. The evaluation

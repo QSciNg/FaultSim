@@ -389,6 +389,8 @@ class Experiment {
     ///        order, per physical-metric key (only for keys with more than one draw).
     /// @param measuredStrataPoints When non-null, receives the physical-metric keys whose curve came from the measured
     ///        strata because they contradicted the fault-count model (FidelityPredictor::measuredStrataFallback).
+    /// @param useMeasuredStrata Whether the bounded stretched model gives each measured stratum its own value instead
+    ///        of the curve's (GetMeasuredStrataPredictor()).
     /// @return
     ///     - Logical estimator statistics keyed by quantized physical-metric value: the reported fidelity, the
     ///       draws' sample variance and quantile bounds; without draws, variance is zero and bounds equal the mean.
@@ -417,7 +419,8 @@ class Experiment {
         std::optional<double> meanFaultProbability = std::nullopt,
         const std::map<std::size_t, std::pair<double, std::optional<double>>>& stratumSamples = {},
         std::map<std::int64_t, std::vector<double>>* logicalDraws = nullptr,
-        std::set<std::int64_t>* measuredStrataPoints = nullptr) const;
+        std::set<std::int64_t>* measuredStrataPoints = nullptr,
+        bool useMeasuredStrata = false) const;
 
     ////////////////////////////////////////////////////////////
     /// @brief Returns fault counts that still need simulation for the active noise parameter.
@@ -555,6 +558,13 @@ class Experiment {
     /// @return Whether the fault-type ratios are strength independent.
     ////////////////////////////////////////////////////////////
     bool HasFixedFaultTypeRatios() const;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Whether every likely fault count is sampled, rather than a few that an adaptive search selects.
+    ///
+    /// @return Whether @c InterpolateFaultCounts is false.
+    ////////////////////////////////////////////////////////////
+    bool SamplesEveryLikelyFaultCount() const;
 
     ////////////////////////////////////////////////////////////
     /// @brief Whether collation fits the strength-dependent fault-count model (FitStrengthDependentModel()).

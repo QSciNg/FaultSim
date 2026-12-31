@@ -1922,7 +1922,9 @@ TEST_F(CollationTest, NISEndpointRecoveryRetainsMeasuredStatistics) {
       {"Native"},
       "StabilizerState",
       false,
-      false);
+      false,
+      0.85,
+      true);
   const auto path = experiment.GetExperimentPaths().at("NATIVE");
   const auto dataDirectory = DATA_PATH / path;
   const auto collatedDirectory = RESULTS_PATH / "CollatedData" / path;
@@ -2084,6 +2086,82 @@ TEST_F(CollationTest, NISCollationUsesMeasuredEndpointBelowTotalFaultLocations) 
   const auto unchangedRaw = ReadData(collatedDirectory / ToScientificString(1e-3) / "NIS_Data_Real.txt");
   EXPECT_DOUBLE_EQ(unchangedRaw[1].back(), 0.04);
   EXPECT_GT(unchangedRaw[2].back(), 0.0);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief If every fault count in the range was sampled, the logical error rate comes from the measured failure rates.
+///
+/// The failure rates follow a power of the fault count that the fitted curve cannot reproduce at every count. The same
+/// data collated for the adaptive search must use the curve again, whatever was collated before. Each physical error
+/// rate uses its own data.
+////////////////////////////////////////////////////////////
+TEST_F(CollationTest, SampledFaultCountsUseTheirMeasuredValues) {
+  const std::string circuitConfig = "Memory(+Z)";
+  const std::string noiseScheme = "Depolarizing[CircuitLevel(1)]";
+  const std::string encodingScheme = "RotatedSurfaceCode(3)";
+  const std::tuple<double, double, std::size_t> noiseRange = {5e-3, 1e-2, 2};
+  constexpr std::size_t largestCount = 12;
+  constexpr std::size_t runCount = 500;
+  const std::vector<std::size_t> failureCounts = {0, 9, 7, 25, 21, 60, 74, 70, 120, 131, 160, 171};
+  ASSERT_EQ(failureCounts.size(), largestCount);
+  const auto MakeExperiment = [&](const bool interpolateFaultCounts) {
+    return Experiment(
+        circuitConfig,
+        noiseScheme,
+        noiseRange,
+        DEFAULT_PHYSICAL_METRIC,
+        encodingScheme,
+        {"MWPM"},
+        "StabilizerState",
+        false,
+        false,
+        0.85,
+        interpolateFaultCounts,
+        true,
+        1,
+        largestCount,
+        99.0);
+  };
+  Experiment everyCount = MakeExperiment(false);
+  Experiment adaptive = MakeExperiment(true);
+  const auto path = everyCount.GetExperimentPaths().at("MWPM");
+  const auto collatedDirectory = RESULTS_PATH / "CollatedData" / path;
+  std::filesystem::remove_all(DATA_PATH / path);
+  std::filesystem::remove_all(collatedDirectory);
+  // The lower rate has other data with fewer failures, which must not affect the higher one.
+  for (std::size_t k = 1; k <= largestCount; ++k) {
+    for (const auto& [rate, failures] : {std::pair(1e-2, failureCounts[k - 1]), std::pair(5e-3, k)}) {
+      std::vector<double> observations(runCount, 1.0);
+      std::fill_n(observations.begin(), failures, 0.0);
+      TestCollationWriteDirectTrialFile(
+          DATA_PATH / path / ToScientificString(rate) / (std::to_string(k) + "_data.bin.zst"), observations);
+    }
+  }
+  const auto Collate = [&](Experiment& experiment) {
+    CollateData(experiment, circuitConfig, encodingScheme, noiseRange, "MWPM", 99.0, "None", {"NIS"}, 100, 0.1);
+    return std::pair(
+        ReadData(collatedDirectory / ToScientificString(1e-2) / "NIS_Data_Fit.txt"),
+        ReadData(collatedDirectory / "NIS_Collated_Data.txt"));
+  };
+  const auto [curveBefore, curveRates] = Collate(adaptive);
+  const auto [values, rates] = Collate(everyCount);
+  double largestDifference = 0.0;
+  for (std::size_t k = 1; k <= largestCount; ++k) {
+    const double measured = 1.0 - static_cast<double>(failureCounts[k - 1]) / runCount;
+    EXPECT_NEAR(values[1][k], measured, ROUNDING_TOLERANCE) << "k=" << k;
+    largestDifference = std::max(largestDifference, std::abs(curveBefore[1][k] - measured));
+  }
+  EXPECT_GT(largestDifference, 1e-3) << "the curve must differ, or the test shows nothing";
+  ASSERT_EQ(rates[1].size(), 2U);
+  double expected = 0.0;
+  for (const auto& [k, probability] : everyCount.GetFaultDistribution(1e-2)) {
+    expected += probability * (1.0 - values[1][k]);
+  }
+  // The reported rate is the median of the draws, so it scatters around the weighted sum.
+  EXPECT_NEAR(rates[1].back(), expected, 0.5 * std::sqrt(rates[2].back()));
+  const auto [curveAfter, curveRatesAfter] = Collate(adaptive);
+  EXPECT_EQ(curveAfter, curveBefore);
+  EXPECT_EQ(curveRatesAfter, curveRates);
 }
 
 ////////////////////////////////////////////////////////////

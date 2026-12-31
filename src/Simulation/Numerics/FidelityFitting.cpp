@@ -204,6 +204,11 @@ static constexpr double LARGEST_DECAY_SHAPE = 16.0;
 static constexpr std::uint32_t GUARANTEE_EDGE_SEED_SALT = 0x5bd1e995U;
 
 ////////////////////////////////////////////////////////////
+/// @brief Value mixed into the fit's draw seed for the draws of the measured strata.
+////////////////////////////////////////////////////////////
+static constexpr std::uint32_t MEASURED_STRATA_SEED_SALT = 0x9e3779b9U;
+
+////////////////////////////////////////////////////////////
 /// @brief Largest distance from one of a positive-point fault distribution's total probability.
 ////////////////////////////////////////////////////////////
 static constexpr double FAULT_DISTRIBUTION_SUM_TOLERANCE = 1e-8;
@@ -1247,6 +1252,46 @@ FidelityPredictor GetMonotoneStrataPredictor(
   return result;
 }
 
+FidelityPredictor GetMeasuredStrataPredictor(
+    const FidelityPredictor& curve,
+    const std::map<std::size_t, std::tuple<double, double>>& faultData,
+    double ideal,
+    std::size_t held,
+    const FidelityFitRequest& request) {
+  std::map<std::size_t, double> measured;
+  std::map<std::size_t, double> deviations;
+  for (const auto& [k, stats] : faultData) {
+    const auto [mean, variance] = stats;
+    if (k > held && std::isfinite(mean) && std::isfinite(variance) && variance >= 0.0) {
+      measured[k] = std::clamp(mean, 0.0, ideal);
+      deviations[k] = GetStratumStandardError(request, k, variance);
+    }
+  }
+  FidelityPredictor result = curve;
+  result.mean = [curve = curve.mean, measured](std::size_t k) {
+    const auto stratum = measured.find(k);
+    return ((stratum == measured.end()) ? curve(k) : stratum->second);
+  };
+  if (curve.sampleCount == 0) {
+    return result;
+  }
+  std::mt19937_64 rng(GetFitDrawSeed(request) ^ MEASURED_STRATA_SEED_SALT);
+  auto draws = std::make_shared<std::vector<std::map<std::size_t, double>>>();
+  for (std::size_t draw = 0; draw < curve.sampleCount; ++draw) {
+    std::map<std::size_t, double> values;
+    for (const auto& [k, value] : measured) {
+      values[k] = value + deviations.at(k) * DrawStandardNormal(rng);
+    }
+    draws->push_back(std::move(values));
+  }
+  result.sample = [curve = curve.sample, draws](std::size_t k, std::size_t draw) {
+    const auto& values = draws->at(draw);
+    const auto stratum = values.find(k);
+    return ((stratum == values.end()) ? curve(k, draw) : stratum->second);
+  };
+  return result;
+}
+
 FidelityPredictor FitBoundedStretchedModel(const FidelityFitRequest& request) {
   if (!request.faultLocationCount || *request.faultLocationCount == 0) {
     throw std::invalid_argument(
@@ -1410,9 +1455,15 @@ FidelityPredictor FitBoundedStretchedModel(const FidelityFitRequest& request) {
   }
   const Eigen::Vector2d natural = GetBoundedCoordinates(capWidth, nominalFit.coordinates).natural;
   const BoundedCurve nominal{ideal, tail, origin, held, natural};
+  const auto WithMeasuredStrata = [&](const FidelityPredictor& curve) {
+    return (
+        (request.useMeasuredStrata && !constrained)
+            ? GetMeasuredStrataPredictor(curve, faultData, ideal, held, request)
+            : curve);
+  };
   const auto represented = GetRepresentedMass(faultData, held, projectedMass);
   if (!constrained && IsBoundedCurveContradicted(faultData, nominal, held, request, represented)) {
-    return GetMonotoneStrataPredictor(faultData, ideal, held, request, represented);
+    return WithMeasuredStrata(GetMonotoneStrataPredictor(faultData, ideal, held, request, represented));
   }
   if (constrained) {
     result.mean = [nominal](std::size_t k) { return GetCombinatorialFidelity(nominal, k); };
@@ -1422,7 +1473,7 @@ FidelityPredictor FitBoundedStretchedModel(const FidelityFitRequest& request) {
   result.reportsDrawMedian = constrained;
   result.parameterCIs = {{natural[0], 0.0}, {natural[1], 0.0}};
   if (request.faultCounts.empty() || request.bootstrapDraws == 0) {
-    return result;
+    return WithMeasuredStrata(result);
   }
 
   const double likelihoodScale = static_cast<double>(rows.size());
@@ -1448,7 +1499,7 @@ FidelityPredictor FitBoundedStretchedModel(const FidelityFitRequest& request) {
     result.sample = [curves](std::size_t k, std::size_t draw) { return curves->at(draw)(k); };
   }
   result.sampleCount = curves->size();
-  return result;
+  return WithMeasuredStrata(result);
 }
 
 double GetCombinatorialFidelity(const BoundedCurve& curve, std::size_t k) {

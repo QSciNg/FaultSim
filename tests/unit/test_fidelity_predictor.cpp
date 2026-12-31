@@ -3,7 +3,7 @@
 /// @brief Checks for encoding-selected fidelity models and precision.
 ///
 /// Covers bounded exponential behavior, estimator-driven parameter recovery,
-/// paired uncertainty draws and informative estimates near both physical limits.
+/// paired uncertainty draws, measured strata and informative estimates near both physical limits.
 ///
 /// Author: Mark Myers II with the aid of Codex
 /// Tabsize: 2 spaces
@@ -13,6 +13,7 @@
 #include <Simulation/Experiment/ExperimentHelpers.hpp>
 #include <Simulation/Numerics/FidelityFitting.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -711,6 +712,68 @@ TEST(BoundedStretchedModelTest, ContradictingStrataGetAMonotoneFit) {
     }
     EXPECT_LE(predictor.sample(3, draw), predictor.sample(2, draw));
     EXPECT_GE(predictor.sample(3, draw), predictor.sample(4, draw));
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief On request, sampled fault counts take their measured values and all others keep the fitted curve.
+///
+/// The strata rise and fall within their noise, as those of independent samples do, so none of them contradicts the
+/// curve. The draws scatter around the measured values without being cut off at F0, which would shift their median.
+////////////////////////////////////////////////////////////
+TEST(BoundedStretchedModelTest, MeasuredStrataReplaceTheCurveOnRequest) {
+  FidelityFitRequest request;
+  request.faultLocationCount = 200;
+  request.faultScalingExponent = 1.0;
+  request.tailFidelity = 0.0;
+  const std::map<std::size_t, double> failures = {{2, 0.0}, {3, 0.002}, {4, 0.0}, {5, 0.008}, {6, 0.006}, {8, 0.03}};
+  for (const auto& [k, failure] : failures) {
+    request.faultData[k] = {1.0 - failure, failure * (1.0 - failure) / 500.0};
+    request.strata[k] = {500.0, (failure == 0.0)};
+    request.faultCountFitWeights.emplace_back(k, 0.1);
+  }
+  for (std::size_t k = 0; k <= 12; ++k) {
+    request.faultCounts.push_back(k);
+  }
+  const auto curve = GetBoundedStretchedFidelityPredictor(request);
+  ASSERT_FALSE(curve.measuredStrataFallback);
+  request.useMeasuredStrata = true;
+  const auto measured = GetBoundedStretchedFidelityPredictor(request);
+  ASSERT_EQ(measured.sampleCount, request.bootstrapDraws);
+  for (const std::size_t k : request.faultCounts) {
+    SCOPED_TRACE(k);
+    if (!failures.contains(k)) {
+      EXPECT_EQ(measured.mean(k), curve.mean(k));
+      EXPECT_EQ(measured.sample(k, 3), curve.sample(k, 3));
+      continue;
+    }
+    EXPECT_DOUBLE_EQ(measured.mean(k), 1.0 - failures.at(k));
+    double sum = 0.0;
+    double largest = 0.0;
+    for (std::size_t draw = 0; draw < measured.sampleCount; ++draw) {
+      sum += measured.sample(k, draw);
+      largest = std::max(largest, measured.sample(k, draw));
+    }
+    const double deviation = std::sqrt(std::max(std::get<1>(request.faultData.at(k)), 1.0 / (500.0 * 500.0)));
+    EXPECT_NEAR(sum / measured.sampleCount, 1.0 - failures.at(k), 4.0 * deviation / std::sqrt(measured.sampleCount));
+    if (k <= 4) {
+      EXPECT_GT(largest, 1.0);
+    }
+  }
+  request.bootstrapDraws = 0;
+  EXPECT_DOUBLE_EQ(GetBoundedStretchedFidelityPredictor(request).mean(5), 0.992);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Coherent fits ignore the request for measured strata, because their signed strata cancel.
+////////////////////////////////////////////////////////////
+TEST(BoundedStretchedModelTest, CoherentFitsKeepTheCurve) {
+  FidelityFitRequest request = CoherentRequest(512.0, false);
+  const auto curve = GetBoundedStretchedFidelityPredictor(request);
+  request.useMeasuredStrata = true;
+  const auto measured = GetBoundedStretchedFidelityPredictor(request);
+  for (std::size_t k = 0; k <= 8; ++k) {
+    EXPECT_EQ(measured.mean(k), curve.mean(k)) << "k=" << k;
   }
 }
 

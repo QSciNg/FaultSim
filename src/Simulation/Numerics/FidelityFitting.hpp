@@ -229,6 +229,14 @@ struct FidelityFitRequest {
     double tailFidelity = 0.5;
 
     ////////////////////////////////////////////////////////////
+    /// @brief Whether the bounded stretched model gives each measured stratum its own value instead of the curve's.
+    ///
+    /// Meant for data in which every likely fault count was sampled. Coherent fits ignore it
+    /// (GetMeasuredStrataPredictor).
+    ////////////////////////////////////////////////////////////
+    bool useMeasuredStrata = false;
+
+    ////////////////////////////////////////////////////////////
     /// @brief Uncertainty draws the bounded stretched model samples from its likelihood.
     ///
     /// Draws are made only when faultCounts is nonempty; zero requests the nominal curve only.
@@ -941,6 +949,35 @@ FidelityPredictor GetMonotoneStrataPredictor(
     const std::map<std::size_t, double>& represented);
 
 ////////////////////////////////////////////////////////////
+/// @brief Uses the measured fidelity at every simulated fault count above @p held, and the fitted curve at all others.
+///
+/// This function returns a FidelityPredictor that uses the measured F(k) where available, and the
+/// approximated value given by the curve otherwise. This reduces the fitting error from using an approximated curve.
+///
+/// For a simulated fault count k > @p held, the returned predictor gives:
+/// - mean(k): the measured fidelity, limited to [0, ideal].
+/// - sample(k, draw): the same value plus a normally distributed random error. Its standard deviation is the standard
+///   error of the measurement, but at least 1/n for n trials, since n trials without a failure do not prove F(k) = F0.
+///
+/// The samples are not limited to [0, ideal]. Cutting off those above the ideal fidelity would lower their average, and
+/// the reported logical error rate would be too high.
+///
+/// @param curve Fitted curve and its draws, used for every fault count that was not simulated.
+/// @param faultData Measured fidelity and its variance by fault count. Entries that are not finite, or whose variance is
+///   negative, are ignored.
+/// @param ideal Ideal fidelity F0.
+/// @param held Largest fault count that the fit treats as always corrected. Up to it, @p curve is used.
+/// @param request Fit inputs. Gives the number of trials at each fault count and the seed of the random errors.
+/// @return Predictor with as many draws as @p curve and the same fit parameters.
+////////////////////////////////////////////////////////////
+FidelityPredictor GetMeasuredStrataPredictor(
+    const FidelityPredictor& curve,
+    const std::map<std::size_t, std::tuple<double, double>>& faultData,
+    double ideal,
+    std::size_t held,
+    const FidelityFitRequest& request);
+
+////////////////////////////////////////////////////////////
 /// @brief Fits the bounded stretched model, taking the request's correction guarantee as given.
 ///
 /// The protected range is the larger of GetBoundedProtectedRange and the observed exact prefix (strata whose
@@ -955,7 +992,9 @@ FidelityPredictor GetMonotoneStrataPredictor(
 /// max(2t + 1, exact prefix), sets beta = 1, and takes its rate at 2t + 2 from the onset
 /// (F0 - L)(1 - exp(-(kappa / N)^(t + 1) / COHERENT_ONSET_SATURATION)) in place of the cap; its draws space
 /// kappa evenly in log over [kappa / s, kappa s]. When every measured stratum, including the fully faulted
-/// one (k = N), is exactly F0, the curve is F0 at every k: a non-increasing F(k) admits no other curve.
+/// one (k = N), is exactly F0, the curve is F0 at every k: a non-increasing F(k) admits no other curve. With
+/// useMeasuredStrata, fits that are not coherent keep the curve only where no stratum was measured
+/// (GetMeasuredStrataPredictor).
 ///
 /// @param request Observations, P(k) mass, stratum summaries, N, t, alpha, diagonal flag, tail and draw count.
 /// @return Owned nominal predictor and paired draws.
