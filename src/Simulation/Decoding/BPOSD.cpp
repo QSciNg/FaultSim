@@ -334,6 +334,7 @@ BPOSD::BPOSD(
   if (HasLogicalGates(encoding)) {
     throw std::invalid_argument("BPOSD::BPOSD: logical qubits must be idle, because logical gates are not supported.");
   }
+  bool usesY = false;
   for (const auto& [initialization, observable, identifier] :
        ResolveFaultOutcomeCacheContexts(encoding, circuitIdentifier, false)) {
     (void)(identifier);
@@ -341,20 +342,31 @@ BPOSD::BPOSD(
         initialization.begin(), initialization.end(), [](const auto& state) { return state.second.first == 'Y'; });
     const bool measuresY = std::any_of(
         observable.second.begin(), observable.second.end(), [](const auto& factor) { return factor.second == 'Y'; });
-    if (preparesY || measuresY) {
-      throw std::invalid_argument("BPOSD::BPOSD: logical qubits must be prepared and measured in X or Z, not Y.");
-    }
+    usesY = (usesY || preparesY || measuresY);
   }
-  const std::vector<FaultEvent>& events = code->GetFaultOutcomes(noise, circuitIdentifier);
+  if (usesY && (encoding.HasNoisyInitalization() || encoding.HasNoisyObservables())) {
+    throw std::invalid_argument("BPOSD::BPOSD: preparing or measuring logical qubits in Y must be free of noise.");
+  }
+  // A Y result flips for logical X and for logical Z errors. The calibrations in Z and in X each show one of them.
+  std::vector<FaultEvent> calibrationInZ;
+  std::vector<FaultEvent> calibrationInX;
+  if (usesY) {
+    calibrationInZ = code->GetFaultOutcomesForAxis(noise, circuitIdentifier, 'Z');
+    calibrationInX = code->GetFaultOutcomesForAxis(noise, circuitIdentifier, 'X');
+  }
+  const std::vector<FaultEvent>& xErrorEvents =
+      (usesY ? calibrationInZ : code->GetFaultOutcomes(noise, circuitIdentifier));
+  const std::vector<FaultEvent>& zErrorEvents = (usesY ? calibrationInX : xErrorEvents);
   // The rotated surface code only registers its last detectors when it first reads a measurement record. If the
   // calibration was loaded instead of calculated, they are still missing.
   std::vector<Detector> detectors = code->GetRegisteredDetectors();
-  const std::size_t addedCount = AddMissingDetectors(detectors, events);
+  std::size_t addedCount = AddMissingDetectors(detectors, xErrorEvents);
+  addedCount += AddMissingDetectors(detectors, zErrorEvents);
   if (Verbose() && (addedCount > 0)) {
     std::osyncstream(std::cerr) << "Note: BPOSD added " << addedCount << " detector(s) that faults fire but "
                                 << encoding.GetEncodingIdentifier() << " had not registered.\n";
   }
-  matrices = BuildMatrices(events, detectors);
+  matrices = BuildMatrices(xErrorEvents, zErrorEvents, detectors);
   ComputeColumnProbabilities(noise);
   BuildSolvers();
 }
@@ -362,7 +374,7 @@ BPOSD::BPOSD(
 BPOSD::BPOSD(const std::vector<FaultEvent>& faultEvents, const Noise& noise, const BPOSDSettings& settings)
     : settings(settings) {
   ValidateBPOSDSettings(settings);
-  matrices = BuildMatrices(faultEvents, CollectDetectors(faultEvents));
+  matrices = BuildMatrices(faultEvents, faultEvents, CollectDetectors(faultEvents));
   ComputeColumnProbabilities(noise);
   BuildSolvers();
 }
@@ -532,7 +544,8 @@ void BPOSD::PrepareOrderedStatistics(BPOSDSolver& solver) const {
 }
 
 std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
-    const std::vector<FaultEvent>& faultEvents,
+    const std::vector<FaultEvent>& xErrorEvents,
+    const std::vector<FaultEvent>& zErrorEvents,
     const std::vector<Detector>& detectors) {
   auto result = std::make_shared<BPOSDMatrices>();
   result->errorTypes.resize(2);
@@ -541,34 +554,45 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
   result->errorTypes[1].detectorFamily = DetectorFamily::X_CHECK;
   result->errorTypes[1].correctionLetter = 'Z';
 
+  // AddSources adds faultEvents to sources and returns the range of the faultEvents added to sources
   std::vector<const FaultOutcome*> sources;
-  for (const FaultEvent& event : faultEvents) {
-    if (event.synthetic) {
-      continue;
-    }
-    for (const FaultOutcome& outcome : event.outcomes) {
-      for (const auto& [logicalQubit, letters] : outcome.observables) {
-        (void)(logicalQubit);
-        if (!std::all_of(letters.begin(), letters.end(), [](const char c) { return (c == 'X') || (c == 'Z'); })) {
-          throw std::invalid_argument("BPOSD::BuildMatrices: logical flips must be X or Z.");
-        }
+  const auto AddSources = [&](const std::vector<FaultEvent>& faultEvents) {
+    const std::size_t first = sources.size();
+    for (const FaultEvent& event : faultEvents) {
+      if (event.synthetic) {
+        continue;
       }
-      DecoderColumnDescriptor descriptor;
-      descriptor.circuitLocation = event.circuitLocation;
-      descriptor.operationLabel = event.faultOperationType;
-      descriptor.branchId = outcome.branchId;
-      descriptor.outcomeProbability = outcome.probability;
-      result->outcomeDescriptors.push_back(std::move(descriptor));
-      sources.push_back(&outcome);
+      for (const FaultOutcome& outcome : event.outcomes) {
+        for (const auto& [logicalQubit, letters] : outcome.observables) {
+          (void)(logicalQubit);
+          if (!std::all_of(letters.begin(), letters.end(), [](const char c) { return (c == 'X') || (c == 'Z'); })) {
+            throw std::invalid_argument("BPOSD::BuildMatrices: logical flips must be X or Z.");
+          }
+        }
+        DecoderColumnDescriptor descriptor;
+        descriptor.circuitLocation = event.circuitLocation;
+        descriptor.operationLabel = event.faultOperationType;
+        descriptor.branchId = outcome.branchId;
+        descriptor.outcomeProbability = outcome.probability;
+        result->outcomeDescriptors.push_back(std::move(descriptor));
+        sources.push_back(&outcome);
+      }
     }
-  }
+    return std::pair(first, sources.size());
+  };
+  // sourceRanges stores the range of the outcomes in sources that each error type uses.
+  std::array<std::pair<std::size_t, std::size_t>, 2> sourceRanges;
+  sourceRanges[0] = AddSources(xErrorEvents);
+  sourceRanges[1] = ((&zErrorEvents == &xErrorEvents) ? sourceRanges[0] : AddSources(zErrorEvents));
   for (const Detector& detector : detectors) {
     if ((detector.family != DetectorFamily::X_CHECK) && (detector.family != DetectorFamily::Z_CHECK)) {
       throw std::invalid_argument("BPOSD::BuildMatrices: every detector must belong to an X check or a Z check.");
     }
   }
 
-  for (BPOSDErrorTypeMatrices& errorType : result->errorTypes) {
+  for (std::size_t type = 0; type < result->errorTypes.size(); ++type) {
+    BPOSDErrorTypeMatrices& errorType = result->errorTypes[type];
+    const auto [firstSource, lastSource] = sourceRanges[type];
     // The rows keep the order of the detectors. For an encoding, this is the order in which it registered them. A
     // detector can be listed more than once, but gets only one row.
     for (const Detector& detector : detectors) {
@@ -587,8 +611,8 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
     }
 
     std::map<QubitCoordinates, std::size_t> logicalRows;
-    for (const FaultOutcome* outcome : sources) {
-      for (const auto& [logicalQubit, letters] : outcome->observables) {
+    for (std::size_t index = firstSource; index < lastSource; ++index) {
+      for (const auto& [logicalQubit, letters] : sources[index]->observables) {
         if (std::ranges::contains(letters, errorType.correctionLetter)) {
           logicalRows.emplace(logicalQubit, 0);
         }
@@ -611,7 +635,7 @@ std::shared_ptr<const BPOSDMatrices> BPOSD::BuildMatrices(
     std::map<std::pair<std::vector<std::size_t>, std::vector<std::size_t>>, std::size_t> columns;
     std::vector<std::vector<std::size_t>> columnDetectorRows;
     std::vector<std::vector<std::size_t>> columnLogicalRows;
-    for (std::size_t index = 0; index < sources.size(); ++index) {
+    for (std::size_t index = firstSource; index < lastSource; ++index) {
       std::set<std::size_t> firedRows;
       for (const Detector& detector : sources[index]->detectors) {
         if (detector.family != errorType.detectorFamily) {

@@ -9,7 +9,8 @@
 /// - Decoding of every calibrated fault, and of several faults at once with both decoding stages
 /// - Ordered statistics decoding against a search of every solution of small matrices
 /// - Changed noise, copies of the decoder and reuse of the saved calibration
-/// - Rejected detectors, logical flips, noise, logical states and settings
+/// - Logical qubits in Y, which combine two calibrations
+/// - Rejected detectors, logical flips, noise, logical gates and settings
 /// - Decoder names, and decoding through the Decoding class
 /// - The rotated surface code against matching (MWPM), on single faults and on random trials
 /// - The repetition code, whose checks have only one type, against its own recovery
@@ -707,22 +708,66 @@ TEST_P(BPOSDCodeTest, SkipsIrrelevantErrors) {
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief Logical states in X and Z of either sign are accepted, and one Y state is rejected before calibration.
+/// @brief If any logical qubit is in Y, both error types are decoded like in the calibrations of logical |0> and |+>.
+///
+/// Every fault fires the same detectors in both calibrations. Its logical flips are X in one and Z in the other, and
+/// the decoder must find both. On several faults at once, its answer must be the combined answer of the decoders for
+/// |0> and |+>. The Y state itself is never calibrated.
 ////////////////////////////////////////////////////////////
-TEST_P(BPOSDCodeTest, RejectsLogicalY) {
+TEST_P(BPOSDCodeTest, DecodesLogicalY) {
   const auto [name, logicalQubitCount, checkCount] = GetParam();
   (void)(checkCount);
+  Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
+  Encoding zeroState("BivariateBicycleCode(" + name + "|1)");
+  InitializeCode(zeroState, noise, logicalQubitCount, "Z");
+  Encoding plusState("BivariateBicycleCode(" + name + "|1)");
+  InitializeCode(plusState, noise, logicalQubitCount, "X");
+  BPOSDTestAccess zeroDecoder(zeroState(), noise, "Test");
+  BPOSDTestAccess plusDecoder(plusState(), noise, "Test");
+  const std::vector<FaultEvent> xFlips = zeroState().GetFaultOutcomes(noise, "Test");
+  const std::vector<FaultEvent> zFlips = plusState().GetFaultOutcomes(noise, "Test");
+  ASSERT_EQ(xFlips.size(), zFlips.size());
+  const auto Combine = [](QubitPauliCorrections first, const QubitPauliCorrections& second) {
+    for (const auto& [logicalQubit, letters] : second) {
+      std::vector<char>& combined = first[logicalQubit];
+      combined.insert(combined.end(), letters.begin(), letters.end());
+    }
+    return first;
+  };
+
   for (const bool plusEigen : {true, false}) {
-    for (const std::string axes : {"X", "Z", "Y", "ZZZY"}) {
+    for (const std::string axes : {"Y", "ZXY"}) {
       SCOPED_TRACE(axes + (plusEigen ? " +" : " -"));
       Encoding encoding("BivariateBicycleCode(" + name + "|1)");
-      Noise noise("Depolarizing[CodeCapacity]", {1e-3, 1e-3, 1});
       InitializeCode(encoding, noise, logicalQubitCount, axes, plusEigen);
-      if (axes.find('Y') == std::string::npos) {
-        EXPECT_NO_THROW(BPOSD(encoding(), noise, "Test"));
-        continue;
+      BPOSDTestAccess decoder(encoding(), noise, "Test");
+      std::size_t wrongCount = 0;
+      std::size_t bothFlipCount = 0;
+      for (std::size_t index = 0; index < xFlips.size(); ++index) {
+        if (xFlips[index].synthetic) {
+          continue;
+        }
+        ASSERT_EQ(xFlips[index].circuitLocation, zFlips[index].circuitLocation);
+        ASSERT_EQ(xFlips[index].faultOperationType, zFlips[index].faultOperationType);
+        const FaultOutcome& xFlip = xFlips[index].outcomes.front();
+        const FaultOutcome& zFlip = zFlips[index].outcomes.front();
+        ASSERT_EQ(xFlip.detectors, zFlip.detectors);
+        wrongCount += ((decoder.Decode(xFlip.detectors) != Combine(xFlip.observables, zFlip.observables)) ? 1 : 0);
+        bothFlipCount += ((!xFlip.observables.empty() && !zFlip.observables.empty()) ? 1 : 0);
       }
-      EXPECT_THROW(BPOSD(encoding(), noise, "Test"), std::invalid_argument);
+      EXPECT_EQ(wrongCount, 0U);
+      EXPECT_GT(bothFlipCount, 0U);
+
+      for (const std::vector<std::size_t>& faults : DrawColumnSets(xFlips.size(), 5, 40)) {
+        std::vector<Detector> fired;
+        for (const std::size_t fault : faults) {
+          if (!xFlips[fault].synthetic) {
+            const std::vector<Detector>& detectors = xFlips[fault].outcomes.front().detectors;
+            fired.insert(fired.end(), detectors.begin(), detectors.end());
+          }
+        }
+        EXPECT_EQ(decoder.Decode(fired), Combine(zeroDecoder.Decode(fired), plusDecoder.Decode(fired)));
+      }
       const auto [initialization, observable, identifier] =
           ResolveFaultOutcomeCacheContexts(encoding(), "Test", false).front();
       EXPECT_FALSE(
@@ -1192,10 +1237,11 @@ TEST_P(BPOSDSurfaceCodeTest, DecodesEverySingleFault) {
 ////////////////////////////////////////////////////////////
 /// @brief Single faults inserted into the surface code circuit are corrected by BPOSD and by matching.
 ///
-/// This covers the way from the measurements to the corrected logical result, for both signs of the logical state.
+/// This covers the way from the measurements to the corrected logical result, for both signs of the logical state. In
+/// Y, both the X part and the Z part of a fault can flip the result.
 ////////////////////////////////////////////////////////////
 TEST(BPOSDTest, CorrectsSingleFaultsInTheSurfaceCodeCircuit) {
-  for (const char axis : {'Z', 'X'}) {
+  for (const char axis : {'Z', 'X', 'Y'}) {
     for (const bool plusEigen : {true, false}) {
       const std::string circuitIdentifier = std::string("Memory(") + (plusEigen ? "+" : "-") + axis + ")";
       SCOPED_TRACE(circuitIdentifier);
@@ -1281,7 +1327,8 @@ TEST(BPOSDTest, FailsAboutAsOftenAsMatchingOnTheSurfaceCode) {
 /// @brief The surface code gives the same rows whether its calibration was calculated or loaded.
 ///
 /// Calculating the calibration makes the code register its last detectors. If it was loaded, BPOSD has to add them, and
-/// says so in verbose mode only.
+/// says so in verbose mode only. Logical Y combines two calibrations, which must give the same rows. The note counts
+/// each detector once.
 ////////////////////////////////////////////////////////////
 TEST_P(BPOSDSurfaceCodeTest, AddsUnregisteredDetectorsInRegistrationOrder) {
   struct Result {
@@ -1289,10 +1336,10 @@ TEST_P(BPOSDSurfaceCodeTest, AddsUnregisteredDetectorsInRegistrationOrder) {
       std::vector<std::vector<Detector>> rows;
       std::string output;
   };
-  const auto Build = [&](const bool isLoaded, const Logging level) {
+  const auto Build = [&](const char axis, const bool isLoaded, const Logging level) {
     Encoding encoding("RotatedSurfaceCode(" + std::to_string(GetParam()) + ")");
     Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
-    InitializeOneQubitCode(encoding(), noise, 'Z', true, "Test", false);
+    InitializeOneQubitCode(encoding(), noise, axis, true, "Test", false);
     noise.localization().Initialize(encoding, noise);
     const auto [initialization, observable, identifier] =
         ResolveFaultOutcomeCacheContexts(encoding(), "Test", false).front();
@@ -1301,7 +1348,8 @@ TEST_P(BPOSDSurfaceCodeTest, AddsUnregisteredDetectorsInRegistrationOrder) {
     if (!isLoaded) {
       std::filesystem::remove(calibrationPath);
     }
-    EXPECT_EQ(std::filesystem::exists(calibrationPath), isLoaded);
+    // Logical Y has no calibration of its own.
+    EXPECT_EQ(std::filesystem::exists(calibrationPath), isLoaded && (axis != 'Y'));
     const Logging savedLogging = LOGGING;
     LOGGING = level;
     testing::internal::CaptureStderr();
@@ -1317,7 +1365,7 @@ TEST_P(BPOSDSurfaceCodeTest, AddsUnregisteredDetectorsInRegistrationOrder) {
   };
   const std::string note = "Note: BPOSD added ";
 
-  const Result calculated = Build(false, Logging::VERBOSE);
+  const Result calculated = Build('Z', false, Logging::VERBOSE);
   EXPECT_EQ(calculated.output.find(note), std::string::npos) << calculated.output;
   for (std::size_t index = 0; index < 2; ++index) {
     const DetectorFamily family = ((index == 0) ? DetectorFamily::Z_CHECK : DetectorFamily::X_CHECK);
@@ -1330,22 +1378,90 @@ TEST_P(BPOSDSurfaceCodeTest, AddsUnregisteredDetectorsInRegistrationOrder) {
     EXPECT_EQ(calculated.rows[index], expected);
   }
 
-  const Result loaded = Build(true, Logging::VERBOSE);
-  ASSERT_LT(loaded.registered.size(), calculated.registered.size());
-  EXPECT_EQ(loaded.rows, calculated.rows);
-  const std::size_t addedCount = calculated.registered.size() - loaded.registered.size();
-  EXPECT_NE(loaded.output.find(note + std::to_string(addedCount) + " detector(s)"), std::string::npos) << loaded.output;
+  for (const char axis : {'Z', 'Y'}) {
+    SCOPED_TRACE(axis);
+    const Result loaded = Build(axis, true, Logging::VERBOSE);
+    ASSERT_LT(loaded.registered.size(), calculated.registered.size());
+    EXPECT_EQ(loaded.rows, calculated.rows);
+    const std::size_t addedCount = calculated.registered.size() - loaded.registered.size();
+    EXPECT_NE(loaded.output.find(note + std::to_string(addedCount) + " detector(s)"), std::string::npos)
+        << loaded.output;
+  }
 
-  const Result quiet = Build(true, Logging::INFO);
+  const Result quiet = Build('Z', true, Logging::INFO);
   EXPECT_EQ(quiet.rows, calculated.rows);
   EXPECT_EQ(quiet.output.find(note), std::string::npos) << quiet.output;
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief The surface code rejects BPOSD for logical gates and for logical Y, before any calibration.
+/// @brief Single faults inserted into the circuit of the [[18,4,4]] code are corrected in logical Y and mixed states.
+///
+/// The result is only right if every logical qubit has the prepared value after the correction.
 ////////////////////////////////////////////////////////////
-TEST(BPOSDTest, RejectsLogicalGatesAndLogicalYOnTheSurfaceCode) {
-  for (const auto& [axis, operation] : {std::pair('Z', "H"), std::pair('X', "S"), std::pair('Y', "I")}) {
+TEST(BPOSDTest, CorrectsSingleFaultsInTheBivariateBicycleCircuit) {
+  for (const std::string axes : {"Y", "ZXY"}) {
+    SCOPED_TRACE(axes);
+    Encoding encoding("BivariateBicycleCode(18|1)");
+    Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
+    InitializeCode(encoding, noise, 4, axes, false);
+    const auto [runCount, wrongCounts] = CountUncorrectedFaults(encoding(), noise, "Test", {"BPOSD"});
+    EXPECT_GT(runCount, 0U);
+    EXPECT_EQ(wrongCounts.begin()->second, 0U);
+  }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief On random trials of the surface code in logical Y, the answer combines those of the decoders for |0> and |+>.
+///
+/// The fidelity and the measured logical operator use the same matrices.
+////////////////////////////////////////////////////////////
+TEST(BPOSDTest, CombinesBothErrorTypesForLogicalYOnTheSurfaceCode) {
+  std::map<std::pair<char, bool>, std::unique_ptr<BPOSD>> decoders;
+  Noise noise("Depolarizing[CircuitLevel(1)]", {4e-3, 4e-3, 1});
+  std::vector<LocationOutcomes> locations;
+  std::vector<FaultEvent> events;
+  for (const char axis : {'Z', 'X', 'Y'}) {
+    for (const bool observable : {false, true}) {
+      if ((axis != 'Y') && observable) {
+        continue;
+      }
+      const std::string circuitIdentifier = std::string("Memory(+") + axis + ")";
+      Encoding encoding("RotatedSurfaceCode(3)");
+      InitializeOneQubitCode(encoding(), noise, axis, true, circuitIdentifier, observable);
+      noise.localization().Initialize(encoding, noise);
+      noise.localization().UpdateNoiseParameter(4e-3, 0);
+      decoders[{axis, observable}] = std::make_unique<BPOSD>(encoding(), noise, circuitIdentifier);
+      if (axis == 'Z') {
+        events = encoding().GetFaultOutcomes(noise, circuitIdentifier);
+        locations = GroupByLocation(events, noise);
+      }
+    }
+  }
+  std::mt19937_64 generator(31);
+  std::size_t bothCount = 0;
+  for (std::size_t trial = 0; trial < 3000; ++trial) {
+    const std::vector<Detector> fired = SampleFaults(locations, generator).first;
+    const bool flipsX = !decoders.at({'Z', false})->Decode(fired).empty();
+    const bool flipsZ = !decoders.at({'X', false})->Decode(fired).empty();
+    QubitPauliCorrections expected;
+    if (flipsX) {
+      expected[{0, 0}].push_back('X');
+    }
+    if (flipsZ) {
+      expected[{0, 0}].push_back('Z');
+    }
+    EXPECT_EQ(decoders.at({'Y', false})->Decode(fired), expected);
+    EXPECT_EQ(decoders.at({'Y', true})->Decode(fired), expected);
+    bothCount += ((flipsX && flipsZ) ? 1 : 0);
+  }
+  EXPECT_GT(bothCount, 0U);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief The surface code rejects BPOSD for logical gates, and for noisy preparation in logical Y.
+////////////////////////////////////////////////////////////
+TEST(BPOSDTest, RejectsLogicalGatesAndNoisyLogicalYOnTheSurfaceCode) {
+  for (const auto& [axis, operation] : {std::pair('Z', "H"), std::pair('X', "S")}) {
     SCOPED_TRACE(std::string("axis ") + axis + ", operation " + operation);
     Encoding encoding("RotatedSurfaceCode(3)");
     Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
@@ -1358,6 +1474,19 @@ TEST(BPOSDTest, RejectsLogicalGatesAndLogicalYOnTheSurfaceCode) {
         std::filesystem::exists(BuildFaultOutcomeCachePath(
             encoding(), noise, identifier, initialization, observable, DecoderFaultModelMode::ADAPTIVE)));
   }
+
+  Encoding encoding("RotatedSurfaceCode(3)");
+  Noise noise("Depolarizing[CircuitLevel(1)]", {1e-3, 1e-3, 1});
+  const PauliEigenstate initialization{{{0, 0}, {'Y', true}}};
+  encoding().Initialize(
+      {{"Test", {{{"RY", {{0, 0}}}}, {{"I", {{0, 0}}}}}}},
+      {{initialization, {{PauliOperator{false, {}}, "Test"}}}},
+      noise,
+      true,
+      false,
+      "StabilizerState");
+  noise.localization().Initialize(encoding, noise);
+  EXPECT_THROW(BPOSD(encoding(), noise, "Test"), std::invalid_argument);
 }
 
 ////////////////////////////////////////////////////////////

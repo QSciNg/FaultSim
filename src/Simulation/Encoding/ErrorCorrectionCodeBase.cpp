@@ -777,6 +777,41 @@ std::vector<ErrorCorrectionCodeBase::FaultOutcomeContextTable> ErrorCorrectionCo
   return tables;
 }
 
+std::vector<FaultEvent> ErrorCorrectionCodeBase::GetFaultOutcomesForAxis(
+    const Noise& noise,
+    const std::string& circuitIdentifier,
+    const char axis,
+    const DecoderFaultModelMode mode) const {
+  if (uninitialized) {
+    throw std::logic_error("ErrorCorrectionCodeBase::GetFaultOutcomesForAxis: encoding is not initialized.");
+  }
+  if (noisyInitalization || noisyObservables) {
+    throw std::invalid_argument(
+        "ErrorCorrectionCodeBase::GetFaultOutcomesForAxis: noisy logical preparation and readout are not supported.");
+  }
+  PauliEigenstate initialization;
+  for (const QubitCoordinates& logicalQubit : logicalQubits) {
+    initialization[logicalQubit] = {axis, true};
+  }
+  const std::unique_ptr<EncodingBase> copy = Clone();
+  Noise copiedNoise = noise;
+  copy->Initialize(
+      {{circuitIdentifier, logicalCircuit}},
+      {{initialization, {{PauliOperator{false, {}}, circuitIdentifier}}}},
+      copiedNoise,
+      false,
+      false,
+      "StabilizerState",
+      replayDeclaredWidth);
+  const auto& code = dynamic_cast<const ErrorCorrectionCodeBase&>(*copy);
+  if (code.encodedCircuit != encodedCircuit) {
+    throw std::runtime_error(
+        "ErrorCorrectionCodeBase::GetFaultOutcomesForAxis: the circuit depends on the logical state, so its faults "
+        "cannot be calibrated in another state.");
+  }
+  return code.GetFaultOutcomes(noise, circuitIdentifier, mode);
+}
+
 const std::vector<FaultEvent>& ErrorCorrectionCodeBase::GetFaultOutcomesForInit(
     const Noise& noise,
     const std::string& circuitIdentifier,

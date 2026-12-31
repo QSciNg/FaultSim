@@ -279,8 +279,10 @@ struct BPOSDMatrices {
 /// Logical qubits must be idle. A logical gate can turn a logical X flip into a Z flip or mix the two, and the errors
 /// of the two types could then no longer be decoded separately.
 ///
-/// Logical qubits must be prepared and measured in X or Z. A Y result flips for a logical X and for a logical Z
-/// error, so its calibration does not tell which of the two error types the flip belongs to.
+/// A logical Y result flips for a logical X and for a logical Z error, so its own calibration does not tell which of
+/// the two error types a flip belongs to. If a logical qubit is prepared or measured in Y, the decoder therefore uses
+/// the calibration in Z for X errors and the one in X for Z errors. This relies on each fault firing the same detectors
+/// in every logical state. It has only been tested with Pauli noise, and does not cover noisy preparation or readout.
 ////////////////////////////////////////////////////////////
 class BPOSD : public DecoderBase {
   public:
@@ -298,8 +300,8 @@ class BPOSD : public DecoderBase {
     /// @param circuitIdentifier Logical circuit whose calibration is used.
     /// @param settings Settings of the two decoding stages.
     /// @throws std::invalid_argument If the encoding is not an error-correction code, its logical circuit has a gate, a
-    ///         logical qubit is prepared or measured in Y, a detector or logical flip has an unsupported type, or
-    ///         @p settings are invalid.
+    ///         logical qubit is prepared or measured in Y with noise, a detector or logical flip has an unsupported
+    ///         type, or @p settings are invalid.
     /// @throws std::runtime_error If the calibration misses a fault of @p noise.
     ////////////////////////////////////////////////////////////
     BPOSD(
@@ -312,6 +314,8 @@ class BPOSD : public DecoderBase {
     /// @brief Builds the decoder from a list of faults.
     ///
     /// The detectors are those that the faults fire, sorted by their last round and then by BPOSDDetectorKey.
+    /// The logical flips must tell X from Z, which those of a calibration in Y do not. In that case, build the decoder
+    /// from the encoding.
     ///
     /// @param faultEvents Faults and their outcomes.
     /// @param noise Active noise model with an initialized localization.
@@ -416,14 +420,16 @@ class BPOSD : public DecoderBase {
     ///
     /// An error type that flips no logical qubit gets no columns.
     ///
-    /// @param faultEvents Faults and their outcomes.
+    /// @param xErrorEvents Faults and their outcomes, for the matrices of X errors.
+    /// @param zErrorEvents Faults and their outcomes, for the matrices of Z errors. May be the same object.
     /// @param detectors Every detector that an outcome may fire, in row order. Repeated detectors are ignored.
     /// @return Matrices and fault identities.
     /// @throws std::invalid_argument If a detector or logical flip has an unsupported type.
     /// @throws std::runtime_error If an outcome fires a detector that is not in @p detectors.
     ////////////////////////////////////////////////////////////
     static std::shared_ptr<const BPOSDMatrices> BuildMatrices(
-        const std::vector<FaultEvent>& faultEvents,
+        const std::vector<FaultEvent>& xErrorEvents,
+        const std::vector<FaultEvent>& zErrorEvents,
         const std::vector<Detector>& detectors);
 
     ////////////////////////////////////////////////////////////

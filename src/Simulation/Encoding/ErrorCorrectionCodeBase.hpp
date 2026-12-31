@@ -248,6 +248,31 @@ class ErrorCorrectionCodeBase : public EncodingBase {
         DecoderFaultModelMode mode = DecoderFaultModelMode::ADAPTIVE) const;
 
     ////////////////////////////////////////////////////////////
+    /// @brief Calibrates the faults as if every logical qubit were prepared and measured in the same axis.
+    ///
+    /// A fault fires the same detectors whatever the logical state, but it only changes a result that it anticommutes
+    /// with. So the calibration in Z shows which faults flip a logical qubit by X, and the one in X shows which flip it
+    /// by Z. A logical Y result flips for both and cannot tell them apart.
+    ///
+    /// The calibration runs on a copy of the code that is prepared in the +1 eigenstates of @p axis. It is the one that
+    /// an experiment uses to measure the fidelity with that state, so a saved one is reused.
+    ///
+    /// @param noise The noise object (localization must already be initialized).
+    /// @param circuitIdentifier Circuit layout identifier used for cache paths.
+    /// @param axis Logical axis: X, Y or Z.
+    /// @param mode Calibration policy; Adaptive retains the configured channel model.
+    /// @return Cached or freshly generated fault events.
+    /// @throws std::logic_error If the encoding is not initialized.
+    /// @throws std::invalid_argument If the logical preparation or readout is noisy.
+    /// @throws std::runtime_error If the copy has a different circuit.
+    ////////////////////////////////////////////////////////////
+    std::vector<FaultEvent> GetFaultOutcomesForAxis(
+        const Noise& noise,
+        const std::string& circuitIdentifier,
+        char axis,
+        DecoderFaultModelMode mode = DecoderFaultModelMode::ADAPTIVE) const;
+
+    ////////////////////////////////////////////////////////////
     /// @brief Retrieves fault outcomes for a specific logical initialization.
     ///
     /// Selects the first resolved context matching the initialization, or uses a fidelity
