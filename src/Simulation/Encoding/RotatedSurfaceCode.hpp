@@ -326,8 +326,8 @@ struct RotatedFaultEventFingerprintHash {
 ///
 /// The class builds odd-distance rotated-patch geometry, emits detector-producing
 /// syndrome rounds, compiles logical Clifford bodies into nearest-neighbor lattice-surgery stages,
-/// and exposes minimum-weight perfect matching (MWPM) decoding hooks through ErrorCorrectionCodeBase; MWPM is
-/// the only supported decoder.
+/// and exposes decoding hooks through ErrorCorrectionCodeBase. It supports minimum-weight perfect matching (MWPM), and
+/// belief propagation with ordered statistics decoding (BPOSD) for circuits without logical gates.
 ///
 /// Configured as `RotatedSurfaceCode(d)` with odd d at least three. On a square grid, H uses patch deformation
 /// (BuildHadamardSurgery()), CNOT an ancilla patch (BuildCnotSurgery()) and S extension, splitting and protected
@@ -439,7 +439,7 @@ class RotatedSurfaceCode : public ErrorCorrectionCodeBase {
     /// @brief Runs trials with the active noise available to context decoders.
     ///
     /// @param noise Fault localization and channel sampling for trial evolution.
-    /// @param decoding Decoder registry; only MWPM is supported.
+    /// @param decoding Decoder registry.
     /// @param simulatorIdentifier Quantum simulator backend for trial evolution.
     /// @return Accepted trial data keyed by decoder then circuit configuration; the rejected map
     ///         is empty because rotated-surface-code trials are not configuration-rejected.

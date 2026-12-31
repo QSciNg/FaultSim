@@ -99,6 +99,9 @@ TEST_F(EncodingTest, DecoderCapabilitiesRequireExplicitRegistration) {
     if (mwpm) {
       expected.insert("MWPM");
     }
+    if (std::string(scheme).starts_with("RotatedSurfaceCode")) {
+      expected.insert("BPOSD");
+    }
     EXPECT_EQ(encoding().GetSupportedDecoderIdentifiers(), expected);
     EXPECT_EQ(&encoding().GetSupportedDecoderIdentifiers(), &encoding().GetSupportedDecoderIdentifiers());
     if (native) {
@@ -208,7 +211,8 @@ TEST_F(EncodingTest, DecoderFilteringRetainsAllMWPMModes) {
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief The bivariate bicycle code accepts BPOSD with any settings and no other decoder.
+/// @brief The bivariate bicycle code accepts BPOSD with any settings and no other decoder. The surface code accepts it
+/// next to MWPM, without the promise that it keeps the code distance.
 ////////////////////////////////////////////////////////////
 TEST_F(EncodingTest, DecoderFilteringRetainsAllBPOSDSettings) {
   Encoding encoding("BivariateBicycleCode(72)");
@@ -221,6 +225,11 @@ TEST_F(EncodingTest, DecoderFilteringRetainsAllBPOSDSettings) {
   EXPECT_THROW(encoding().CheckDecoderSupport({"Native"}), std::invalid_argument);
   EXPECT_THROW(encoding().CheckDecoderSupport({"BPOSD(unknown)"}), std::invalid_argument);
   EXPECT_FALSE(encoding().DecoderPreservesCodeDistance("BPOSD"));
+  Encoding surface("RotatedSurfaceCode(3)");
+  EXPECT_EQ(
+      Encoding::FilterSupportedDecoders(surface(), {"MWPM", supported[0], "Native", supported[1]}),
+      (std::vector<std::string>{"MWPM", supported[0], supported[1]}));
+  EXPECT_FALSE(surface().DecoderPreservesCodeDistance("BPOSD"));
   Encoding steane("SteaneCode(1|1)");
   EXPECT_TRUE(Encoding::FilterSupportedDecoders(steane(), supported).empty());
 }

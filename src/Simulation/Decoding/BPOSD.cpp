@@ -14,6 +14,7 @@
 
 #include <Simulation/Encoding/EncodingBase.hpp>
 #include <Simulation/Encoding/ErrorCorrectionCodeBase.hpp>
+#include <Simulation/Logging/Logging.hpp>
 #include <Simulation/Noise/Noise.hpp>
 #include <Simulation/Utility/Mod2.hpp>
 #include <Simulation/Utility/Numeric.hpp>
@@ -24,11 +25,13 @@
 #include <bp.hpp>
 #include <charconv>
 #include <cstdint>
+#include <iostream>
 #include <map>
 #include <osd.hpp>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <syncstream>
 #include <tuple>
 #include <utility>
 
@@ -123,6 +126,23 @@ static BPOSDSparseMatrix BuildSparseMatrix(
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief Finds the last round in which a detector compares measurements.
+///
+/// @param detector Detector.
+/// @return Last round of any of its qubits.
+////////////////////////////////////////////////////////////
+static std::uint64_t GetLastRound(const Detector& detector) {
+  std::uint64_t lastRound = 0;
+  for (const auto& [qubit, rounds] : detector) {
+    (void)(qubit);
+    for (const std::uint64_t round : rounds) {
+      lastRound = std::max(lastRound, round);
+    }
+  }
+  return lastRound;
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Collects the detectors that the faults fire.
 ///
 /// The order does not depend on the order of the faults. It is the order in which a code registers its detectors if it
@@ -141,15 +161,8 @@ static std::vector<Detector> CollectDetectors(const std::vector<FaultEvent>& fau
     }
     for (const FaultOutcome& outcome : event.outcomes) {
       for (const Detector& detector : outcome.detectors) {
-        std::uint64_t lastRound = 0;
-        for (const auto& [qubit, rounds] : detector) {
-          (void)(qubit);
-          for (const std::uint64_t round : rounds) {
-            lastRound = std::max(lastRound, round);
-          }
-        }
         sortedDetectors.try_emplace(
-            {lastRound, BPOSDDetectorKey(detector.begin(), detector.end()), detector.family}, detector);
+            {GetLastRound(detector), BPOSDDetectorKey(detector.begin(), detector.end()), detector.family}, detector);
       }
     }
   }
@@ -160,6 +173,73 @@ static std::vector<Detector> CollectDetectors(const std::vector<FaultEvent>& fau
     detectors.push_back(detector);
   }
   return detectors;
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Adds the detectors that the faults fire and that are not in the list yet.
+///
+/// New detectors go at the end, sorted by their last round. Within a round they follow the order in which the list
+/// first names their checks, so an unregistered round gets the same order as the registered ones. Checks that the list
+/// does not name come last in their round, in the order of CollectDetectors.
+///
+/// @param detectors Detectors so far, extended by the new ones.
+/// @param faultEvents Faults and their outcomes.
+/// @return Number of detectors added.
+////////////////////////////////////////////////////////////
+static std::size_t AddMissingDetectors(std::vector<Detector>& detectors, const std::vector<FaultEvent>& faultEvents) {
+  using Check = std::pair<DetectorFamily, std::vector<QubitCoordinates>>;
+  const auto GetCheck = [](const Detector& detector) {
+    Check check{detector.family, {}};
+    for (const auto& [qubit, rounds] : BPOSDDetectorKey(detector.begin(), detector.end())) {
+      (void)(rounds);
+      check.second.push_back(qubit);
+    }
+    return check;
+  };
+  std::set<std::pair<DetectorFamily, BPOSDDetectorKey>> known;
+  std::map<Check, std::size_t> checkOrder;
+  for (const Detector& detector : detectors) {
+    known.emplace(detector.family, BPOSDDetectorKey(detector.begin(), detector.end()));
+    checkOrder.try_emplace(GetCheck(detector), checkOrder.size());
+  }
+  const std::size_t knownCheckCount = checkOrder.size();
+  // The third entry in the tuple counts the missing detectors so far. It keeps the order of CollectDetectors for checks that the list
+  // does not name, thus sorting by the order of CollectDetectors after sorting by last round and previous check order.
+  std::map<std::tuple<std::uint64_t, std::size_t, std::size_t>, Detector> missing;
+  for (const Detector& detector : CollectDetectors(faultEvents)) {
+    if (!known.contains({detector.family, BPOSDDetectorKey(detector.begin(), detector.end())})) {
+      const auto check = checkOrder.find(GetCheck(detector));
+      const std::size_t order = ((check == checkOrder.end()) ? knownCheckCount : check->second);
+      missing.emplace(std::tuple(GetLastRound(detector), order, missing.size()), detector);
+    }
+  }
+  for (const auto& [key, detector] : missing) {
+    (void)(key);
+    detectors.push_back(detector);
+  }
+  return missing.size();
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Checks whether the logical circuit does anything other than keep the logical qubits idle.
+///
+/// Noisy preparation and noisy readout are the first and the last cycle of the logical circuit. They are not gates.
+///
+/// @param encoding Initialized encoding.
+/// @return Whether the logical circuit has a gate.
+////////////////////////////////////////////////////////////
+static bool HasLogicalGates(const EncodingBase& encoding) {
+  const CircuitLayout& circuit = encoding.GetLogicalCircuit();
+  const std::size_t first = (encoding.HasNoisyInitalization() ? 1 : 0);
+  const std::size_t last = circuit.size() - ((encoding.HasNoisyObservables() && !circuit.empty()) ? 1 : 0);
+  for (std::size_t cycle = first; cycle < last; ++cycle) {
+    if (std::any_of(circuit[cycle].begin(), circuit[cycle].end(), [](const auto& operation) {
+          return operation.first != "I";
+        })) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void ValidateBPOSDSettings(const BPOSDSettings& settings) {
@@ -250,7 +330,10 @@ BPOSD::BPOSD(
   if (code == nullptr) {
     throw std::invalid_argument("BPOSD::BPOSD: the encoding must be an error-correction code.");
   }
-  // This check comes first because the calibration can take minutes.
+  // These checks come first because the calibration can take minutes.
+  if (HasLogicalGates(encoding)) {
+    throw std::invalid_argument("BPOSD::BPOSD: logical qubits must be idle, because logical gates are not supported.");
+  }
   for (const auto& [initialization, observable, identifier] :
        ResolveFaultOutcomeCacheContexts(encoding, circuitIdentifier, false)) {
     (void)(identifier);
@@ -262,7 +345,16 @@ BPOSD::BPOSD(
       throw std::invalid_argument("BPOSD::BPOSD: logical qubits must be prepared and measured in X or Z, not Y.");
     }
   }
-  matrices = BuildMatrices(code->GetFaultOutcomes(noise, circuitIdentifier), code->GetRegisteredDetectors());
+  const std::vector<FaultEvent>& events = code->GetFaultOutcomes(noise, circuitIdentifier);
+  // The rotated surface code only registers its last detectors when it first reads a measurement record. If the
+  // calibration was loaded instead of calculated, they are still missing.
+  std::vector<Detector> detectors = code->GetRegisteredDetectors();
+  const std::size_t addedCount = AddMissingDetectors(detectors, events);
+  if (Verbose() && (addedCount > 0)) {
+    std::osyncstream(std::cerr) << "Note: BPOSD added " << addedCount << " detector(s) that faults fire but "
+                                << encoding.GetEncodingIdentifier() << " had not registered.\n";
+  }
+  matrices = BuildMatrices(events, detectors);
   ComputeColumnProbabilities(noise);
   BuildSolvers();
 }

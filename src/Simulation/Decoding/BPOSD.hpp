@@ -204,8 +204,9 @@ struct BPOSDErrorTypeMatrices {
     ////////////////////////////////////////////////////////////
     /// @brief Detector of each row of the decoding matrix.
     ///
-    /// Follows the order in which the encoding registered its detectors. Without an encoding, the detectors are
-    /// sorted by their last round and then by BPOSDDetectorKey.
+    /// Follows the order in which the encoding registered its detectors. Any that it has not registered come after
+    /// them, sorted by their last round and then by the order in which their checks were first registered. Without an
+    /// encoding, all detectors are sorted by their last round and then by BPOSDDetectorKey.
     ////////////////////////////////////////////////////////////
     std::vector<Detector> rowDetectors;
 
@@ -266,13 +267,17 @@ struct BPOSDMatrices {
 /// @brief Decodes X and Z errors separately by belief propagation with ordered statistics decoding.
 ///
 /// Uses only the calibrated faults, so it works for every encoding whose detectors belong to X checks and Z checks and
-/// whose logical flips are labelled X or Z.
+/// whose logical flips are labelled X or Z. The Z checks must detect the errors that flip a logical qubit by X, and the
+/// X checks those that flip it by Z. The repetition code with X checks, for example, does not have this property.
 ///
 /// Belief propagation looks for a likely set of columns that explains the fired detectors. If it finds none, ordered
 /// statistics decoding solves for one, preferring the columns that belief propagation considers likely. The answer is
 /// the logical flips of the columns found. It can be wrong, as for any decoder.
 ///
 /// Decoding changes internal state, so threads must not share a decoder. Each uses its own copy.
+///
+/// Logical qubits must be idle. A logical gate can turn a logical X flip into a Z flip or mix the two, and the errors
+/// of the two types could then no longer be decoded separately.
 ///
 /// Logical qubits must be prepared and measured in X or Z. A Y result flips for a logical X and for a logical Z
 /// error, so its calibration does not tell which of the two error types the flip belongs to.
@@ -282,16 +287,20 @@ class BPOSD : public DecoderBase {
     ////////////////////////////////////////////////////////////
     /// @brief Builds the decoder from the fault calibration of an encoding.
     ///
-    /// The decoding matrix has one row for every registered detector, including those that no fault fires.
+    /// The decoding matrix has one row for every registered detector, including those that no fault fires. The last
+    /// rows are for detectors that a fault fires but the encoding has not registered. A note in verbose mode gives
+    /// their number. The rotated surface code registers its last detectors late, so they are missing if the calibration
+    /// was loaded. Their rows are the same as if it was calculated. For any other encoding, the note can mean that it
+    /// forgot to register them, so test its rows against its registered detectors.
     ///
     /// @param encoding Initialized error-correction code.
     /// @param noise Active noise model with an initialized localization.
     /// @param circuitIdentifier Logical circuit whose calibration is used.
     /// @param settings Settings of the two decoding stages.
-    /// @throws std::invalid_argument If the encoding is not an error-correction code, a logical qubit is prepared or
-    ///         measured in Y, a detector or logical flip has an unsupported type, or @p settings are invalid.
-    /// @throws std::runtime_error If the calibration contradicts the registered detectors or misses a fault of
-    ///         @p noise.
+    /// @throws std::invalid_argument If the encoding is not an error-correction code, its logical circuit has a gate, a
+    ///         logical qubit is prepared or measured in Y, a detector or logical flip has an unsupported type, or
+    ///         @p settings are invalid.
+    /// @throws std::runtime_error If the calibration misses a fault of @p noise.
     ////////////////////////////////////////////////////////////
     BPOSD(
         const EncodingBase& encoding,

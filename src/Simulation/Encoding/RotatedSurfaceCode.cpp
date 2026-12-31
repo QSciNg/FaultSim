@@ -111,7 +111,7 @@ RotatedSurfaceCode::RotatedSurfaceCode(const std::string& encodingArgs)
     throw std::overflow_error("RotatedSurfaceCode: distance exceeds QubitCoordinates uint16 range");
   }
   codeDistances = {{'X', static_cast<std::uint16_t>(distance)}, {'Z', static_cast<std::uint16_t>(distance)}};
-  supportedDecoderIdentifiers = {"MWPM"};
+  supportedDecoderIdentifiers = {"MWPM", "BPOSD"};
   distancePreservingDecoderIdentifiers = {"MWPM"};
 }
 
