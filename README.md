@@ -143,12 +143,8 @@ logical result can be read out despite the errors that occurred.
 - **`MWPM`**: minimum-weight perfect matching with PyMatching, weighted by the configured noise;
   `MWPM(UniformGeneral)` and `MWPM(UniformPauli)` weight it by uniform noise instead
 - **`BPOSD`**: belief propagation with ordered statistics decoding from the ldpc library, for
-  `BivariateBicycleCode` and for `RotatedSurfaceCode` without logical gates. `BPOSD(ms|osd_cs|7|10000|0)` spells out
-  the default settings: minimum-sum messages (or `ps` for product-sum), a combination-sweep search (or `osd_e`,
-  `osd_0`) and its order, the maximum number of rounds, and the minimum-sum scaling factor, where 0 varies it by round.
-  Settings can be left out from the end. A sixth one, as in `BPOSD(ms|osd_cs|7|10000|0|0.002)`, is the error rate that
-  the decoder assumes. Without it, the decoder assumes the high rate at which FaultSim simulates, which makes the
-  logical error rates at low physical error rates too high. Choose a rate near or below those of interest
+  `BivariateBicycleCode` and for `RotatedSurfaceCode` without logical gates; the comment above the `BPOSD` class in
+  `src/Simulation/Decoding/BPOSD.hpp` explains its optional settings
 - **`Native`**: the encoding's own recovery. The Steane code uses its syndrome lookup table and the repetition code
   a minimum-weight correction. `None`, and the codes that only detect errors (`FourTwoTwoCode` and `CliNR`), do no
   decoding and report their results under `Native`.
@@ -305,7 +301,8 @@ MinPhysicalMetric = 1e-9
 MaxPhysicalMetric = 1e-1
 Resolution = 73
 
-# Reuse reference samples at other physical strengths via rejection sampling.
+# Reuse reference samples at other physical strengths via rejection sampling. False simulates every strength separately,
+# which suits large codes and BPOSD.
 UseRejectionSampling = True
 
 # Adaptively sample fault counts and model the intervening values. False samples every likely fault count instead (or

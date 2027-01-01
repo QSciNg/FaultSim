@@ -510,8 +510,12 @@ void BPOSD::BuildSolvers() {
     solver.matrix = std::make_unique<ldpc::bp::BpSparse>(
         CheckedIntegerCast<int>(decodingMatrix.rows(), "BPOSD decoding matrix row count"),
         CheckedIntegerCast<int>(decodingMatrix.cols(), "BPOSD decoding matrix column count"));
-    for (Eigen::Index column = 0; column < decodingMatrix.outerSize(); ++column) {
-      for (BPOSDSparseMatrix::InnerIterator entry(decodingMatrix, column); entry; ++entry) {
+    // The ldpc library keeps entries in memory in the order they are inserted. Belief propagation is faster if the
+    // entries of a row are next to each other. The order does not change the solutions.
+    using RowOrderedMatrix = Eigen::SparseMatrix<std::uint8_t, Eigen::RowMajor>;
+    const RowOrderedMatrix rowOrderedMatrix = decodingMatrix;
+    for (Eigen::Index row = 0; row < rowOrderedMatrix.outerSize(); ++row) {
+      for (RowOrderedMatrix::InnerIterator entry(rowOrderedMatrix, row); entry; ++entry) {
         solver.matrix->insert_entry(entry.row(), entry.col());
       }
     }

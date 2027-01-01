@@ -120,9 +120,8 @@ struct BPOSDSettings {
     ////////////////////////////////////////////////////////////
     /// @brief Error rate for which the column probabilities are computed, in (0, 1). None selects the simulated rate.
     ///
-    /// It is a value of the physical metric, such as those between MinPhysicalMetric and MaxPhysicalMetric. FaultSim
-    /// simulates at a high rate and reweights the results to lower ones, so without this setting the results at every
-    /// rate are those of a decoder that assumes the high rate. A rate near or below those of interest is better.
+    /// It is a value of the physical metric, such as those between MinPhysicalMetric and MaxPhysicalMetric. The
+    /// documentation of BPOSD explains when to set it.
     ////////////////////////////////////////////////////////////
     std::optional<double> assumedErrorRate = std::nullopt;
 
@@ -278,23 +277,42 @@ struct BPOSDMatrices {
 /// @class BPOSD
 /// @brief Decodes X and Z errors separately by belief propagation with ordered statistics decoding.
 ///
+/// Belief propagation looks for a likely set of columns that explains the fired detectors. If it finds none, ordered
+/// statistics decoding solves for one, preferring the columns that belief propagation considers likely. Decode returns
+/// the logical flips of the columns found.
+///
+/// Configured as `BPOSD`, which is short for the default settings `BPOSD(ms|osd_cs|7|10000|0)`. Settings can be left
+/// out from the end. In order, they are:
+/// - Message rule: `ms` for minimum-sum or `ps` for product-sum.
+/// - Search method: `osd_cs` for a combination sweep, `osd_e` for an exhaustive search or `osd_0` for no search.
+/// - Order of the search: 0 for `osd_0`, 1 to 15 for `osd_e` and at least 1 for `osd_cs`.
+/// - Maximum number of rounds of belief propagation.
+/// - Scaling factor of `ms` from 0 to 1, where 0 varies it by round. Must be empty for `ps`.
+/// - Error rate that the decoder assumes, as in `BPOSD(ms|osd_cs|7|10000|0|0.002)`. By default, it is the rate at which
+///   FaultSim simulates.
+///
+/// Implementation details and compatibility:
 /// Uses only the calibrated faults, so it works for every encoding whose detectors belong to X checks and Z checks and
 /// whose logical flips are labelled X or Z. The Z checks must detect the errors that flip a logical qubit by X, and the
 /// X checks those that flip it by Z. The repetition code with X checks, for example, does not have this property.
 ///
-/// Belief propagation looks for a likely set of columns that explains the fired detectors. If it finds none, ordered
-/// statistics decoding solves for one, preferring the columns that belief propagation considers likely. The answer is
-/// the logical flips of the columns found. It can be wrong, as for any decoder.
+/// If a logical qubit is prepared or measured in Y, the decoder uses the calibration in Z for X errors and the one in X
+/// for Z errors. This is because a logical Y result flips for a logical X and for a logical Z error, so its own
+/// calibration does not tell which of the two error types a flip belongs to. This relies on each fault firing the
+/// same detectors in every logical state. It has only been tested with Pauli noise, and does not cover noisy preparation
+/// or readout.
 ///
-/// Decoding changes internal state, so threads must not share a decoder. Each uses its own copy.
+/// Things to note:
+/// Decoding changes internal state, so threads must not share a decoder. Each thread should use its own copy.
 ///
-/// Logical qubits must be idle. A logical gate can turn a logical X flip into a Z flip or mix the two, and the errors
-/// of the two types could then no longer be decoded separately.
+/// Logical qubits must be idle. This is because a logical gate can turn a logical X flip into a Z flip or mix the two,
+/// and the errors of the two types could then no longer be decoded separately.
 ///
-/// A logical Y result flips for a logical X and for a logical Z error, so its own calibration does not tell which of
-/// the two error types a flip belongs to. If a logical qubit is prepared or measured in Y, the decoder therefore uses
-/// the calibration in Z for X errors and the one in X for Z errors. This relies on each fault firing the same detectors
-/// in every logical state. It has only been tested with Pauli noise, and does not cover noisy preparation or readout.
+/// With `UseRejectionSampling = True`, FaultSim simulates at a high rate and reuses the results for lower ones. The
+/// decoder then assumes the high rate at every point, which makes the logical error rates at low physical error rates
+/// too high. Set `UseRejectionSampling = False` to simulate every point at its own rate, as
+/// `Configs/BivariateBicycleCode.ini` does. To reuse one simulation for many points instead, set the assumed error rate
+/// near or below the rates of interest.
 ////////////////////////////////////////////////////////////
 class BPOSD : public DecoderBase {
   public:
