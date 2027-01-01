@@ -16,11 +16,13 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <gtest/gtest.h>
 #include <iterator>
+#include <png.h>
 #include <set>
 #include <test_paths.hpp>
 #include <unordered_set>
@@ -41,6 +43,59 @@ constexpr double HUE_TOLERANCE_DEGREES = 1.0;
 /// @brief Largest difference, in 8-bit RGB units, after a lossy color-space round trip.
 ////////////////////////////////////////////////////////////
 constexpr int RGB_ROUND_TRIP_TOLERANCE = 1;
+
+////////////////////////////////////////////////////////////
+/// @brief Largest per-channel difference, in 8-bit RGB units, between renders of one plot from equivalent data.
+///
+/// Extra off-screen points can change the rounding of antialiased edges.
+////////////////////////////////////////////////////////////
+constexpr int RENDER_CHANNEL_TOLERANCE = 3;
+
+////////////////////////////////////////////////////////////
+/// @brief Most pixels that may differ at all between renders of one plot from equivalent data.
+////////////////////////////////////////////////////////////
+constexpr std::size_t RENDER_MAX_DIFFERING_PIXELS = 64;
+
+////////////////////////////////////////////////////////////
+/// @struct DecodedImage
+/// @brief Holds a decoded Portable Network Graphics (PNG) image.
+////////////////////////////////////////////////////////////
+struct DecodedImage {
+    ////////////////////////////////////////////////////////////
+    /// @brief Width in pixels, or zero when the file cannot be read.
+    ////////////////////////////////////////////////////////////
+    std::size_t width = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Height in pixels, or zero when the file cannot be read.
+    ////////////////////////////////////////////////////////////
+    std::size_t height = 0;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief 8-bit red-green-blue-alpha (RGBA) channels in row order.
+    ////////////////////////////////////////////////////////////
+    std::vector<unsigned char> channels;
+};
+
+////////////////////////////////////////////////////////////
+/// @brief Decodes a PNG file to straight 8-bit RGBA pixels.
+///
+/// @param path PNG file.
+/// @return Decoded image, or an empty image when the file cannot be read.
+////////////////////////////////////////////////////////////
+static DecodedImage ReadPng(const std::filesystem::path& path) {
+  png_image image{};
+  image.version = PNG_IMAGE_VERSION;
+  if (png_image_begin_read_from_file(&image, path.c_str()) == 0) {
+    return {};
+  }
+  image.format = PNG_FORMAT_RGBA;
+  DecodedImage decoded{image.width, image.height, std::vector<unsigned char>(PNG_IMAGE_SIZE(image))};
+  if (png_image_finish_read(&image, nullptr, decoded.channels.data(), 0, nullptr) == 0) {
+    return {};
+  }
+  return decoded;
+}
 
 ////////////////////////////////////////////////////////////
 /// @class VisualizationTest
@@ -1558,7 +1613,8 @@ TEST_F(VisualizationTest, PlotRangePreservesSegmentsAndGaps) {
 }
 
 ////////////////////////////////////////////////////////////
-/// @brief Cropping and local staging preserve visible curve/band pixels, including clipped segments.
+/// @brief Cropping and local staging preserve visible curve/band pixels, including clipped segments, up to
+///        antialiasing rounding.
 ////////////////////////////////////////////////////////////
 TEST_F(VisualizationTest, PlotRangeAndScratchPreservePixels) {
   const auto original = testDir / "full.txt";
@@ -1585,11 +1641,23 @@ TEST_F(VisualizationTest, PlotRangeAndScratchPreservePixels) {
     std::get<0>(term) = trimmed.string();
   }
   ExecuteGnuplotCommands({BuildGnuplotCommand(cfg)});
-  const auto ReadContents = [](const auto& path) {
-    std::ifstream input(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(input), {});
-  };
-  EXPECT_EQ(ReadContents(testDir / "original.png"), ReadContents(testDir / "cropped.png"));
+  const DecodedImage expected = ReadPng(testDir / "original.png");
+  const DecodedImage actual = ReadPng(testDir / "cropped.png");
+  ASSERT_FALSE(expected.channels.empty());
+  ASSERT_EQ(actual.width, expected.width);
+  ASSERT_EQ(actual.height, expected.height);
+  int largestDifference = 0;
+  std::size_t differingPixels = 0;
+  for (std::size_t pixel = 0; pixel < expected.channels.size(); pixel += 4) {
+    int difference = 0;
+    for (std::size_t channel = pixel; channel < pixel + 4; ++channel) {
+      difference = std::max(difference, std::abs(int{expected.channels[channel]} - int{actual.channels[channel]}));
+    }
+    largestDifference = std::max(largestDifference, difference);
+    differingPixels += (difference > 0);
+  }
+  EXPECT_LE(largestDifference, RENDER_CHANNEL_TOLERANCE);
+  EXPECT_LE(differingPixels, RENDER_MAX_DIFFERING_PIXELS);
   EXPECT_FALSE(std::filesystem::exists(testDir / "cropped.png.part"));
 }
 
