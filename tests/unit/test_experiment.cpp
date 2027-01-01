@@ -1257,9 +1257,13 @@ class ExperimentTest : public ::testing::Test {
     /// @brief Builds a small uniform depolarizing circuit whose conditional fault distribution is constant.
     ///
     /// @param range Range tuple used by the fixture.
+    /// @param interpolateFaultCounts Whether collation fits one curve over the fault counts of all points, instead of
+    ///        using the measured values of each point.
     /// @return A two-qubit, two-layer experiment with rejection sampling enabled.
     ////////////////////////////////////////////////////////////
-    static Experiment MakeCoverageExperiment(const std::tuple<double, double, std::size_t>& range) {
+    static Experiment MakeCoverageExperiment(
+        const std::tuple<double, double, std::size_t>& range,
+        const bool interpolateFaultCounts = false) {
       return Experiment(
           "Random(Brickwork|2|2|2)",
           "Depolarizing[GateLevel]",
@@ -1270,7 +1274,8 @@ class ExperimentTest : public ::testing::Test {
           "StabilizerState",
           false,
           true,
-          0.85);
+          0.85,
+          interpolateFaultCounts);
     }
 
     ////////////////////////////////////////////////////////////
@@ -7332,7 +7337,7 @@ TEST_F(ExperimentTest, RejectionCoverageReusesOutsideRangeReference) {
 ////////////////////////////////////////////////////////////
 TEST_F(ExperimentTest, CollationRefitsSharedCurveWhenGridGrows) {
   const TestExperimentScopedTestResourcesPath resources("CollationAppend");
-  auto first = MakeCoverageExperiment({1e-4, 1e-3, 5});
+  auto first = MakeCoverageExperiment({1e-4, 1e-3, 5}, true);
   const double reference = first.GetNoiseParameters().front();
   const auto path = first.GetExperimentPaths().at("NATIVE");
   const auto results = RESULTS_PATH / "CollatedData" / path;
@@ -7351,12 +7356,60 @@ TEST_F(ExperimentTest, CollationRefitsSharedCurveWhenGridGrows) {
   const auto storedMarker = std::filesystem::last_write_time(point);
   CollateData(first, "Random(Brickwork|2|2|2)", "None", {1e-4, 1e-3, 5}, "Native", 95.0, "None", {"NIS"}, 32);
   EXPECT_EQ(std::filesystem::last_write_time(point), storedMarker);
-  auto second = MakeCoverageExperiment({1e-5, 1e-3, 9});
+  auto second = MakeCoverageExperiment({1e-5, 1e-3, 9}, true);
   ASSERT_EQ(second.GetNoiseParameters("Native"), std::vector<double>{reference});
   CollateData(second, "Random(Brickwork|2|2|2)", "None", {1e-5, 1e-3, 9}, "Native", 95.0, "None", {"NIS"}, 32);
   EXPECT_NE(std::filesystem::last_write_time(point), storedMarker);
   EXPECT_TRUE(std::filesystem::exists(results / ToScientificString(1e-5) / "NIS_Point.txt"));
   EXPECT_EQ(ReadData(results / "NIS_Collated_Data.txt").at(0).size(), 9u);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Without interpolation, a grown grid keeps the fits of the stored points.
+///
+/// Each point then uses only its own measured strata, so new points do not affect its fit. The file of a stored point
+/// can still be rewritten: the sampled curves are made monotone across all points, and a new neighbor can change that.
+/// The test therefore compares the stored data source and the results, not the time at which the file was written.
+////////////////////////////////////////////////////////////
+TEST_F(ExperimentTest, CollationKeepsMeasuredPointsWhenGridGrows) {
+  const TestExperimentScopedTestResourcesPath resources("CollationMeasuredAppend");
+  auto first = MakeCoverageExperiment({1e-4, 1e-3, 5});
+  const double reference = first.GetNoiseParameters().front();
+  const auto path = first.GetExperimentPaths().at("NATIVE");
+  const auto results = RESULTS_PATH / "CollatedData" / path;
+  std::filesystem::remove_all(DATA_PATH / path);
+  std::filesystem::remove_all(results);
+  for (std::size_t count = 1; count <= 3; ++count) {
+    first.UpdateNoiseParameter(reference, count);
+    first.Run(32, false);
+    first.Export();
+  }
+  const auto ReadPoint = [&]() {
+    std::ifstream input(results / ToScientificString(1e-4) / "NIS_Point.txt");
+    std::string source;
+    EstimatorStats stats;
+    input >> std::quoted(source) >> stats.mean >> stats.variance >> stats.lowerCI >> stats.upperCI;
+    EXPECT_TRUE(input.good());
+    return std::make_pair(source, stats);
+  };
+  CollateData(first, "Random(Brickwork|2|2|2)", "None", {1e-4, 1e-3, 5}, "Native", 95.0, "None", {"NIS"}, 32);
+  const auto [storedSource, storedStats] = ReadPoint();
+  auto second = MakeCoverageExperiment({1e-5, 1e-3, 9});
+  ASSERT_EQ(second.GetNoiseParameters("Native"), std::vector<double>{reference});
+  CollateData(second, "Random(Brickwork|2|2|2)", "None", {1e-5, 1e-3, 9}, "Native", 95.0, "None", {"NIS"}, 32);
+  const auto [grownSource, grownStats] = ReadPoint();
+  EXPECT_EQ(grownSource, storedSource);
+  EXPECT_EQ(ReadData(results / "NIS_Collated_Data.txt").at(0).size(), 9u);
+
+  // Collating the grown grid from scratch must give the same result as reusing the stored points.
+  std::filesystem::remove_all(results);
+  CollateData(second, "Random(Brickwork|2|2|2)", "None", {1e-5, 1e-3, 9}, "Native", 95.0, "None", {"NIS"}, 32);
+  const auto [freshSource, freshStats] = ReadPoint();
+  EXPECT_EQ(freshSource, storedSource);
+  const double tolerance = 0.05 * std::sqrt(freshStats.variance);
+  EXPECT_NEAR(grownStats.mean, freshStats.mean, tolerance);
+  EXPECT_NEAR(grownStats.lowerCI, freshStats.lowerCI, tolerance);
+  EXPECT_NEAR(grownStats.upperCI, freshStats.upperCI, tolerance);
 }
 
 ////////////////////////////////////////////////////////////
