@@ -12,14 +12,17 @@
 
 #include "Simulation.hpp"
 
+#include <Simulation/Logging/Logging.hpp>
 #include <Simulation/Utility/Utility.hpp>
 
 #include <algorithm>
+#include <iostream>
+#include <stdexcept>
 
 ////////////////////////////////////////////////////////////
-/// @brief Minimum rejection acceptance given to direct-simulation experiments, which do not use rejection sampling.
+/// @brief Minimum rejection acceptance given to experiments that do not use rejection sampling.
 ////////////////////////////////////////////////////////////
-static constexpr double DIRECT_SIMULATION_MINIMUM_REJECTION_ACCEPTANCE = 0.85;
+static constexpr double UNUSED_MINIMUM_REJECTION_ACCEPTANCE = 0.85;
 
 ////////////////////////////////////////////////////////////
 /// @brief Lower fault-count bound given to direct-simulation experiments, which do not stratify by fault count.
@@ -118,6 +121,88 @@ void FaultSimulation(
   }
 }
 
+void AllocatedFaultSimulation(
+    const std::string& circuitName,
+    const std::string& encodingScheme,
+    const std::string& noiseScheme,
+    const std::tuple<double, double, std::size_t>& noiseRange,
+    const std::string& physicalMetric,
+    const std::vector<std::string>& decoderNames,
+    const std::string& simulatorIdentifier,
+    const std::size_t batchSize,
+    const std::vector<std::size_t>& totalTrials,
+    const std::size_t minimumTrials,
+    const double confidenceLevel,
+    const std::vector<std::string>& estimators,
+    const bool parallel,
+    const bool quickSimulation,
+    const bool useFaultCountRange,
+    const std::size_t minFaultCount,
+    const std::size_t maxFaultCount,
+    NoisePlacement noisePlacement,
+    const double decompositionApproximationTolerance,
+    const std::size_t maxWorkers) {
+  Experiment experiment(
+      circuitName,
+      noiseScheme,
+      noiseRange,
+      physicalMetric,
+      encodingScheme,
+      decoderNames,
+      simulatorIdentifier,
+      quickSimulation,
+      false,
+      UNUSED_MINIMUM_REJECTION_ACCEPTANCE,
+      false,
+      useFaultCountRange,
+      minFaultCount,
+      maxFaultCount,
+      confidenceLevel,
+      noisePlacement,
+      decompositionApproximationTolerance);
+
+  const auto noiseParameters = experiment.GetNoiseParameters();
+  if (totalTrials.size() != 1 && totalTrials.size() != noiseParameters.size()) {
+    throw std::invalid_argument(
+        "AllocatedFaultSimulation: expected one total number of trials or " + std::to_string(noiseParameters.size()) +
+        ", one per noise parameter, but got " + std::to_string(totalTrials.size()) + ".");
+  }
+  for (std::size_t index = 0; index < noiseParameters.size(); ++index) {
+    const double noiseParameter = noiseParameters[index];
+    const auto allocation =
+        experiment.AllocateTrials(noiseParameter, totalTrials[(totalTrials.size() == 1) ? 0 : index], minimumTrials);
+    std::size_t allocatedTrials = 0;
+    for (const auto& [faultCount, trials] : allocation) {
+      (void)(faultCount);
+      allocatedTrials += trials;
+    }
+    if (!Quiet()) {
+      std::cout << ToScientificString(noiseParameter) << ": " << allocatedTrials << " trials over " << allocation.size()
+                << " fault counts, including those already saved\n\n";
+    }
+
+    ProgressBar progressBar(allocation.size(), batchSize);
+    for (const auto& [faultCount, trials] : allocation) {
+      progressBar.StartTask(ToScientificString(noiseParameter) + " | " + std::to_string(faultCount));
+      experiment.UpdateNoiseParameter(noiseParameter, faultCount);
+
+      std::size_t completedTrials = experiment.GetSmallestTrialCount();
+      ProgressStats statistics;
+      while (completedTrials < trials) {
+        const std::size_t batchTrials = std::min(batchSize, trials - completedTrials);
+        progressBar.StartBatch(statistics);
+        experiment.Run(batchTrials, parallel, maxWorkers);
+        experiment.Export();
+        // Only the statistics for the progress display are used. Precision does not decide when to stop.
+        statistics = experiment.Converged(0.0, confidenceLevel, estimators).second;
+        progressBar.UpdateBatch(statistics, batchTrials);
+        completedTrials += batchTrials;
+      }
+      progressBar.EndTask(ToScientificString(noiseParameter));
+    }
+  }
+}
+
 void DirectSimulation(
     const std::string& circuitName,
     const std::string& encodingScheme,
@@ -144,7 +229,7 @@ void DirectSimulation(
       simulatorIdentifier,
       false,
       false,
-      DIRECT_SIMULATION_MINIMUM_REJECTION_ACCEPTANCE,
+      UNUSED_MINIMUM_REJECTION_ACCEPTANCE,
       false,
       false,
       DIRECT_SIMULATION_MINIMUM_FAULT_COUNT,

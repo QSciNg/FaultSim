@@ -94,6 +94,11 @@ inline constexpr double DEFAULT_MINIMUM_REJECTION_ACCEPTANCE = 0.85;
 inline constexpr std::size_t DEFAULT_MAX_ATTEMPTS_PER_TRIAL = 100;
 
 ////////////////////////////////////////////////////////////
+/// @brief MinTrialsPerFaultCount used when the key is absent.
+////////////////////////////////////////////////////////////
+inline constexpr std::size_t DEFAULT_MIN_TRIALS_PER_FAULT_COUNT = 20;
+
+////////////////////////////////////////////////////////////
 /// @brief MaxFaultCount used when the key is absent.
 ////////////////////////////////////////////////////////////
 inline constexpr std::size_t DEFAULT_MAX_FAULT_COUNT = 100;
@@ -427,6 +432,18 @@ class Configurator {
     /// @brief Inclusive maximum fault count when @c useFaultCountRange is true.
     ////////////////////////////////////////////////////////////
     std::size_t maxFaultCount = DEFAULT_MAX_FAULT_COUNT;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Trials per physical-metric point (@c TotalTrials), divided over the fault counts by their probability.
+    ///
+    /// One number for every point, or one for each point in increasing order. Empty runs batches until convergence.
+    ////////////////////////////////////////////////////////////
+    std::vector<std::size_t> totalTrials;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Fewest trials for a simulated fault count when @c totalTrials is set (@c MinTrialsPerFaultCount).
+    ////////////////////////////////////////////////////////////
+    std::size_t minTrialsPerFaultCount = DEFAULT_MIN_TRIALS_PER_FAULT_COUNT;
 
     ////////////////////////////////////////////////////////////
     /// @brief Convergence threshold for simulation.

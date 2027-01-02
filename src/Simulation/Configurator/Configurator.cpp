@@ -614,6 +614,41 @@ Configurator::Configurator(int argc, char** argv) {
         ") must not exceed MaxFaultCount (" + std::to_string(maxFaultCount) + ") when UseFaultCountRange is true.");
   }
 
+  const auto totalTrialsEntry = file.Find(SECTION_CODE_SIM, "TotalTrials");
+  minTrialsPerFaultCount =
+      file.FindPositiveSize(SECTION_CODE_SIM, "MinTrialsPerFaultCount").value_or(minTrialsPerFaultCount);
+  if (totalTrialsEntry) {
+    const std::string entryName = file.DescribeEntry(SECTION_CODE_SIM, "TotalTrials");
+    for (const auto& number : SplitStringEveryDelimiter(*totalTrialsEntry, ',')) {
+      totalTrials.push_back(ParsePositiveSize(RemoveWhitespace(number), entryName));
+    }
+    if (totalTrials.size() != 1 && totalTrials.size() != resolution) {
+      throw std::invalid_argument(
+          entryName + " must be one number, or one for each of the " + std::to_string(resolution) +
+          " physical-metric points (Resolution), but it has " + std::to_string(totalTrials.size()) + ".");
+    }
+    if (useRejectionSampling || interpolateFaultCounts) {
+      throw std::invalid_argument(
+          entryName +
+          " needs UseRejectionSampling = False and InterpolateFaultCounts = False, because the trials are "
+          "divided by how likely each fault count is at one physical-metric point.");
+    }
+    for (const auto& simulator : simulators) {
+      if (RemoveWhitespace(simulator) != DEFAULT_SIMULATOR) {
+        throw std::invalid_argument(
+            entryName + " needs the simulator " + DEFAULT_SIMULATOR + ", because " + simulator +
+            " does not simulate each fault count separately.");
+      }
+    }
+    for (const auto& encoding : encodings) {
+      if (Encoding::CheckRejectionSupport(encoding)) {
+        throw std::invalid_argument(
+            entryName + " does not support " + encoding +
+            ", because it rejects some runs, so the number of usable trials is not known beforehand.");
+      }
+    }
+  }
+
   // An absent key keeps the current path; an empty value falls back to the default folder name.
   const auto ResolveDirectory = [&](const std::string& key,
                                     const std::string& option,
@@ -867,6 +902,10 @@ Configurator::Configurator(int argc, char** argv) {
     for (const auto& clearDataTarget : CLEAR_DATA_TARGETS) {
       std::cout << clearDataTarget << " ";
     }
+    std::string totalTrialsText;
+    for (const std::size_t trials : totalTrials) {
+      totalTrialsText += (totalTrialsText.empty() ? "" : ", ") + std::to_string(trials);
+    }
     std::cout << "\n"
               << "dataDir: " << dataDir << "\n"
               << "resultsDir: " << resultsDir << "\n"
@@ -893,6 +932,8 @@ Configurator::Configurator(int argc, char** argv) {
               << "useFaultCountRange: " << useFaultCountRange << "\n"
               << "minFaultCount: " << minFaultCount << "\n"
               << "maxFaultCount: " << maxFaultCount << "\n"
+              << "totalTrials: " << totalTrialsText << "\n"
+              << "minTrialsPerFaultCount: " << minTrialsPerFaultCount << "\n"
               << "convergenceThreshold: " << convergenceThreshold << "\n"
               << "confidenceLevel: " << confidenceLevel << "\n"
               << "curveFittingMode: " << curveFittingMode << "\n"

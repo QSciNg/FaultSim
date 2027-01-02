@@ -2,8 +2,8 @@
 /// @file test_simulation.cpp
 /// @brief Tests for the main Simulation orchestration in FaultSim
 ///
-/// Covers noise-identifier construction, composite circuit expansion and resolution, and direct-simulation batch
-/// persistence.
+/// Covers noise-identifier construction, composite circuit expansion and resolution, direct-simulation batch
+/// persistence, and the division of a total number of trials over the fault counts.
 ///
 /// Author: Mark Myers II with the aid of Codex
 /// Tabsize: 2 spaces
@@ -18,6 +18,7 @@
 
 #include <filesystem>
 #include <gtest/gtest.h>
+#include <map>
 #include <test_paths.hpp>
 
 ////////////////////////////////////////////////////////////
@@ -281,6 +282,151 @@ TEST_F(SimulationTest, DirectSimulationKeepsBeforeAndAfterRawDataSeparate) {
     EXPECT_DOUBLE_EQ(ReadExperimentStatsFromFile(beforeStats).totalNumTrials, batchSize);
     EXPECT_DOUBLE_EQ(ReadExperimentStatsFromFile(afterStats).totalNumTrials, batchSize);
   }
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Shares follow the fault-count probabilities, respect the minimum, and leave out only very unlikely counts.
+////////////////////////////////////////////////////////////
+TEST_F(SimulationTest, AllocateTrialsFollowsFaultCountProbabilities) {
+  const double noiseParameter = 1e-2;
+  const auto MakeExperiment = [&](const bool useRange, const std::size_t lowest, const std::size_t highest) {
+    return Experiment(
+        "Memory(+Z)",
+        "Depolarizing[CircuitLevel(1)]",
+        {noiseParameter, noiseParameter, 1},
+        DEFAULT_PHYSICAL_METRIC,
+        "RotatedSurfaceCode(3)",
+        {"MWPM"},
+        "StabilizerState",
+        false,
+        false,
+        0.85,
+        false,
+        useRange,
+        lowest,
+        highest);
+  };
+  const auto experiment = MakeExperiment(false, 1, 100);
+  std::map<std::size_t, double> probabilities;
+  double faultProbability = 0.0;
+  for (const auto& [faultCount, probability] : experiment.GetFaultDistribution(noiseParameter)) {
+    probabilities[faultCount] = probability;
+    faultProbability += ((faultCount == 0) ? 0.0 : probability);
+  }
+
+  const std::size_t totalTrials = 100000;
+  for (const std::size_t minimumTrials : {1, 20, 5000}) {
+    const auto allocation = experiment.AllocateTrials(noiseParameter, totalTrials, minimumTrials);
+    EXPECT_FALSE(allocation.contains(0));
+    double omittedProbability = 0.0;
+    for (const auto& [faultCount, probability] : probabilities) {
+      if (faultCount == 0) {
+        continue;
+      }
+      if (!allocation.contains(faultCount)) {
+        omittedProbability += probability;
+        continue;
+      }
+      const double share = static_cast<double>(totalTrials) * probability / faultProbability;
+      const auto trials = static_cast<double>(allocation.at(faultCount));
+      if (share < static_cast<double>(minimumTrials) - 1.0) {
+        EXPECT_EQ(trials, static_cast<double>(minimumTrials)) << faultCount;
+      } else {
+        // Leaving out the least likely counts raises the shares by at most one part in a million.
+        EXPECT_GE(trials, share) << faultCount;
+        EXPECT_LE(trials, share + 1.2) << faultCount;
+      }
+    }
+    EXPECT_GT(omittedProbability, 0.0);
+    EXPECT_LE(omittedProbability, MAX_UNALLOCATED_FAULT_PROBABILITY * faultProbability);
+  }
+
+  const auto ranged = MakeExperiment(true, 2, 4).AllocateTrials(noiseParameter, totalTrials, 1);
+  ASSERT_EQ(ranged.size(), 3u);
+  EXPECT_EQ(ranged.begin()->first, 2u);
+  const double rangeProbability = probabilities.at(2) + probabilities.at(3) + probabilities.at(4);
+  for (const auto& [faultCount, trials] : ranged) {
+    EXPECT_NEAR(
+        static_cast<double>(trials),
+        static_cast<double>(totalTrials) * probabilities.at(faultCount) / rangeProbability,
+        1.0);
+  }
+  EXPECT_THROW((void)MakeExperiment(true, 5000, 6000).AllocateTrials(noiseParameter, 10, 1), std::invalid_argument);
+}
+
+////////////////////////////////////////////////////////////
+/// @brief Every fault count gets exactly its trials for any batch size; a finished run adds none, and an interrupted
+///        run or a new decoder gets only what is missing.
+////////////////////////////////////////////////////////////
+TEST_F(SimulationTest, AllocatedFaultSimulationCompletesEachShareOnce) {
+  RESET_CACHE = false;
+  LOGGING = Logging::NONE;
+  const std::tuple<double, double, std::size_t> noiseRange = {1e-3, 1e-2, 2};
+  const std::string circuitName = "Memory(+Z)";
+  const std::string noiseScheme = "Depolarizing[CircuitLevel(1)]";
+  const std::string encodingScheme = "RotatedSurfaceCode(3)";
+  const auto Simulate = [&](const std::size_t batchSize,
+                            const std::vector<std::size_t>& totalTrials,
+                            const std::vector<std::string>& decoders) {
+    AllocatedFaultSimulation(
+        circuitName,
+        encodingScheme,
+        noiseScheme,
+        noiseRange,
+        DEFAULT_PHYSICAL_METRIC,
+        decoders,
+        "StabilizerState",
+        batchSize,
+        totalTrials,
+        3,
+        95.0,
+        {"NIS"},
+        false,
+        false,
+        false,
+        1,
+        100);
+  };
+  const Experiment probe(
+      circuitName,
+      noiseScheme,
+      noiseRange,
+      DEFAULT_PHYSICAL_METRIC,
+      encodingScheme,
+      {"MWPM", "MWPM(UniformPauli)"},
+      "StabilizerState");
+  const auto paths = probe.GetExperimentPaths();
+  ASSERT_EQ(paths.size(), 2u);
+  const auto ReadTrials = [&](const std::string& decoder, const double noiseParameter) {
+    std::map<std::size_t, std::size_t> trials;
+    const auto directory =
+        DATA_PATH / paths.at(Decoding::ConstructDecoderIdentifier(decoder)) / ToScientificString(noiseParameter);
+    for (std::size_t faultCount = 0; faultCount <= probe.GetFaultLocationCount(); ++faultCount) {
+      const auto file = directory / TrialStorageFile("StabilizerState", faultCount, "cumulative_stats.bin");
+      if (std::filesystem::exists(file)) {
+        trials[faultCount] = static_cast<std::size_t>(ReadExperimentStatsFromFile(file).totalNumTrials);
+      }
+    }
+    return trials;
+  };
+
+  for (const std::size_t batchSize : {7, 1000}) {
+    std::filesystem::remove_all(DATA_PATH);
+    std::filesystem::create_directories(DATA_PATH);
+    // The first run stands for an interrupted one: it has fewer trials for every fault count.
+    Simulate(batchSize, {20}, {"MWPM"});
+    for (int repetition = 0; repetition < 2; ++repetition) {
+      Simulate(batchSize, {60, 90}, {"MWPM"});
+      EXPECT_EQ(ReadTrials("MWPM", 1e-3), probe.AllocateTrials(1e-3, 60, 3)) << batchSize;
+      EXPECT_EQ(ReadTrials("MWPM", 1e-2), probe.AllocateTrials(1e-2, 90, 3)) << batchSize;
+    }
+  }
+
+  // A decoder without saved trials gets its full share, although the other decoder is already finished.
+  Simulate(1000, {60, 90}, {"MWPM", "MWPM(UniformPauli)"});
+  EXPECT_EQ(ReadTrials("MWPM(UniformPauli)", 1e-2), probe.AllocateTrials(1e-2, 90, 3));
+
+  EXPECT_THROW(Simulate(10, {1, 2, 3}, {"MWPM"}), std::invalid_argument);
 }
 
 ////////////////////////////////////////////////////////////

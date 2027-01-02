@@ -6,6 +6,7 @@
 /// collection with convergence monitoring, and export per-stratum data under
 /// @c DATA_PATH. @c FaultSimulation targets the stabilizer fault-count workflow
 /// (importance sampling over @c k with optional adaptive fault-count search).
+/// @c AllocatedFaultSimulation does the same with a given total number of trials, divided by @c P(k).
 /// @c DirectSimulation targets state-vector or density-matrix backends that
 /// sweep the configured physical noise parameter directly at each grid point.
 ///
@@ -88,6 +89,60 @@ void FaultSimulation(
     const bool useFaultCountRange,
     const std::size_t minFaultCount,
     const std::size_t maxFaultCount,
+    NoisePlacement noisePlacement = NoisePlacement::AFTER,
+    double decompositionApproximationTolerance = 0.0,
+    std::size_t maxWorkers = 0);
+
+////////////////////////////////////////////////////////////
+/// @brief Runs a given number of fault-count trials, divided over the fault counts by how likely each is.
+///
+/// For each reference noise parameter returned by @c Experiment::GetNoiseParameters, simulates a total number
+/// of fault trials given by totalTrials. The fault trials are split over different fault counts by
+/// @c Experiment::AllocateTrials. Stored trials count towards the total, thus repeating a finished run does
+/// not add additional trials. Precision does not affect the number of trials, unlike in @c FaultSimulation.
+/// Prints the number of trials before it starts.
+///
+/// @param circuitName Circuit configuration string passed to @c Experiment.
+/// @param encodingScheme Encoding scheme identifier; encodings that reject runs are not supported.
+/// @param noiseScheme Noise model identifier.
+/// @param noiseRange `(min physical metric, max physical metric, resolution)` tuple.
+/// @param physicalMetric Physical metric represented by values in @p noiseRange.
+/// @param decoderNames Decoder backends to run.
+/// @param simulatorIdentifier Backend id (must be @c StabilizerState for this entry point).
+/// @param batchSize Most trials per batch in @c Experiment::Run; results are saved after each batch.
+/// @param totalTrials Trials per noise parameter: one number for all, or one for each in increasing order.
+/// @param minimumTrials Fewest trials for a simulated fault count.
+/// @param confidenceLevel Statistical confidence level of the displayed progress.
+/// @param estimators Enabled fault-count estimators, as for @c FaultSimulation.
+/// @param parallel If true, trial batches run in parallel.
+/// @param quickSimulation Enables encoding and decoding quick-simulation heuristics.
+/// @param useFaultCountRange If true, simulates every fault count in @c [minFaultCount, maxFaultCount].
+/// @param minFaultCount Inclusive lower fault-count bound when @p useFaultCountRange is true.
+/// @param maxFaultCount Inclusive upper fault-count bound when @p useFaultCountRange is true.
+/// @param noisePlacement Configured placement for noise around ordinary operations.
+/// @param decompositionApproximationTolerance Relative Pauli transfer matrix (PTM) allowance for
+///        stabilizer-channel quasi-distribution approximation.
+/// @param maxWorkers Upper bound on parallel trial workers; 0 uses one fewer than the cores this process may use.
+/// @throws std::invalid_argument If @p totalTrials has neither one number nor one per noise parameter.
+////////////////////////////////////////////////////////////
+void AllocatedFaultSimulation(
+    const std::string& circuitName,
+    const std::string& encodingScheme,
+    const std::string& noiseScheme,
+    const std::tuple<double, double, std::size_t>& noiseRange,
+    const std::string& physicalMetric,
+    const std::vector<std::string>& decoderNames,
+    const std::string& simulatorIdentifier,
+    std::size_t batchSize,
+    const std::vector<std::size_t>& totalTrials,
+    std::size_t minimumTrials,
+    double confidenceLevel,
+    const std::vector<std::string>& estimators,
+    bool parallel,
+    bool quickSimulation,
+    bool useFaultCountRange,
+    std::size_t minFaultCount,
+    std::size_t maxFaultCount,
     NoisePlacement noisePlacement = NoisePlacement::AFTER,
     double decompositionApproximationTolerance = 0.0,
     std::size_t maxWorkers = 0);

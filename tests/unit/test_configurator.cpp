@@ -1180,6 +1180,50 @@ TEST_F(ConfiguratorTest, FaultCountRangeRequiresMinimumAtMostMaximum) {
 }
 
 ////////////////////////////////////////////////////////////
+/// @brief TotalTrials takes one number or one per physical-metric point, and throws for settings and encodings for
+///        which the trials cannot be divided by the fault-count probabilities.
+////////////////////////////////////////////////////////////
+TEST_F(ConfiguratorTest, TotalTrialsParsingAndRequirements) {
+  const auto iniPath = testDir / "total_trials.ini";
+  const std::string separatePoints = "UseRejectionSampling = False\nInterpolateFaultCounts = False\n";
+  const auto Text = [](const std::string& lines) { return TestConfiguratorText(lines, "", ""); };
+
+  const Configurator absent = TestConfiguratorLoad(iniPath, Text(separatePoints));
+  EXPECT_TRUE(absent.totalTrials.empty());
+  EXPECT_EQ(absent.minTrialsPerFaultCount, 20u);
+
+  const Configurator one =
+      TestConfiguratorLoad(iniPath, Text(separatePoints + "TotalTrials = 5000\nMinTrialsPerFaultCount = 1\n"));
+  EXPECT_EQ(one.totalTrials, std::vector<std::size_t>{5000});
+  EXPECT_EQ(one.minTrialsPerFaultCount, 1u);
+
+  const Configurator perPoint = TestConfiguratorLoad(iniPath, Text(separatePoints + "TotalTrials = 5000, 200\n"));
+  EXPECT_EQ(perPoint.totalTrials, (std::vector<std::size_t>{5000, 200}));
+
+  for (const auto& [lines, expected] : std::vector<std::pair<std::string, std::string>>{
+           {separatePoints + "TotalTrials = 1, 2, 3\n", "Resolution"},
+           {separatePoints + "TotalTrials = 0\n", "TotalTrials"},
+           {separatePoints + "TotalTrials =\n", "TotalTrials"},
+           {separatePoints + "TotalTrials = 5, x\n", "TotalTrials"},
+           {separatePoints + "TotalTrials = 5\nMinTrialsPerFaultCount = 0\n", "MinTrialsPerFaultCount"},
+           {"UseRejectionSampling = False\nTotalTrials = 5\n", "InterpolateFaultCounts"},
+           {"InterpolateFaultCounts = False\nTotalTrials = 5\n", "UseRejectionSampling"}}) {
+    const std::string message = TestConfiguratorLoadError(iniPath, Text(lines));
+    EXPECT_NE(message.find(expected), std::string::npos) << lines << message;
+  }
+
+  const std::string valid = Text(separatePoints + "TotalTrials = 5\n");
+  for (const std::string encoding : {"FourTwoTwoCode", "CliNR(1|1)"}) {
+    const std::string message = TestConfiguratorLoadError(
+        iniPath, TestConfiguratorReplace(valid, "Encodings = None", "Encodings = None, " + encoding));
+    EXPECT_NE(message.find("rejects some runs"), std::string::npos) << message;
+  }
+  const std::string message = TestConfiguratorLoadError(
+      iniPath, TestConfiguratorReplace(valid, "[CodeSim]", "Simulators = StabilizerState, StateVector\n[CodeSim]"));
+  EXPECT_NE(message.find("StateVector"), std::string::npos) << message;
+}
+
+////////////////////////////////////////////////////////////
 /// @brief Sweep factors outside SWEEP_FACTOR_ROOTS throw from the INI file and the command line, naming the factor;
 ///        every root class (circuit, encoding, fault count, channel diagnostic, circuit diagrams) loads.
 ////////////////////////////////////////////////////////////

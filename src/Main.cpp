@@ -109,7 +109,29 @@ void Simulate(const Configurator& cfg) {
                   std::cout << decoders.back() << "\n";
                 }
 
-                if (simulatorIdentifier == "StabilizerState") {
+                if (simulatorIdentifier == "StabilizerState" && !cfg.totalTrials.empty()) {
+                  AllocatedFaultSimulation(
+                      resolvedCircuitConfig,
+                      encoding,
+                      noise,
+                      noiseRange,
+                      cfg.physicalMetric,
+                      decoders,
+                      simulatorIdentifier,
+                      cfg.batchSize,
+                      cfg.totalTrials,
+                      cfg.minTrialsPerFaultCount,
+                      cfg.confidenceLevel,
+                      cfg.estimators,
+                      cfg.parallel,
+                      cfg.quickSimulation,
+                      cfg.useFaultCountRange,
+                      cfg.minFaultCount,
+                      cfg.maxFaultCount,
+                      cfg.noisePlacement,
+                      cfg.decompositionApproximationTolerance,
+                      cfg.maxWorkers);
+                } else if (simulatorIdentifier == "StabilizerState") {
                   FaultSimulation(
                       resolvedCircuitConfig,
                       encoding,

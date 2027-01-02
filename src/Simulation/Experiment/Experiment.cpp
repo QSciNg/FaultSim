@@ -924,6 +924,63 @@ std::set<std::size_t> Experiment::GetRelevantFaultCounts(double noiseParameter, 
   return faultCounts;
 }
 
+std::map<std::size_t, std::size_t> Experiment::AllocateTrials(
+    const double noiseParameter,
+    const std::size_t totalTrials,
+    const std::size_t minimumTrials) const {
+  if (useRejectionSampling || interpolateFaultCounts || Encoding::CheckRejectionSupport(encodingScheme)) {
+    throw std::logic_error(
+        "Experiment::AllocateTrials: needs a simulation without rejection sampling, interpolation over the fault "
+        "counts and encodings that reject runs.");
+  }
+  std::map<std::size_t, std::size_t> trials;
+  const std::size_t faultLocationCount = GetFaultLocationCount();
+  if (faultLocationCount == 0) {
+    return trials;
+  }
+  const std::size_t lowest =
+      (useFaultCountRange ? std::max(minFaultCount, GetMinimumSampledFaultCount()) : GetMinimumSampledFaultCount());
+  const std::size_t highest = (useFaultCountRange ? std::min(maxFaultCount, faultLocationCount) : faultLocationCount);
+  if (useFaultCountRange) {
+    RequireNonEmptyFaultCountRange(lowest, highest, faultLocationCount);
+  }
+
+  std::vector<std::pair<std::size_t, double>> candidates;
+  double candidateProbability = 0.0;
+  for (const auto& [faultCount, probability] : GetFaultDistribution(noiseParameter)) {
+    if (faultCount >= lowest && faultCount <= highest) {
+      candidates.emplace_back(faultCount, probability);
+      candidateProbability += probability;
+    }
+  }
+  if (!(candidateProbability > 0.0)) {
+    throw std::invalid_argument(
+        "Experiment::AllocateTrials: no fault count from " + std::to_string(lowest) + " to " + std::to_string(highest) +
+        " has a positive probability at " + ToScientificString(noiseParameter) + ".");
+  }
+
+  double selectedProbability = candidateProbability;
+  if (!useFaultCountRange) {
+    // Leave out the least likely counts first, which also adds up the small probabilities accurately.
+    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
+      return left.second < right.second;
+    });
+    double omittedProbability = 0.0;
+    auto firstSelected = candidates.begin();
+    while (omittedProbability + firstSelected->second <= MAX_UNALLOCATED_FAULT_PROBABILITY * candidateProbability) {
+      omittedProbability += firstSelected->second;
+      ++firstSelected;
+    }
+    candidates.erase(candidates.begin(), firstSelected);
+    selectedProbability -= omittedProbability;
+  }
+  for (const auto& [faultCount, probability] : candidates) {
+    const double share = std::ceil(static_cast<double>(totalTrials) * (probability / selectedProbability));
+    trials[faultCount] = std::max(static_cast<std::size_t>(share), minimumTrials);
+  }
+  return trials;
+}
+
 void Experiment::RequireNonEmptyFaultCountRange(
     const std::size_t lowestFaultCount,
     const std::size_t highestFaultCount,
@@ -2316,6 +2373,23 @@ std::uint64_t Experiment::GetCumulativeTrialCount() const {
     }
   }
   return cumulativeTrialCount;
+}
+
+std::uint64_t Experiment::GetSmallestTrialCount() const {
+  std::optional<std::uint64_t> smallestTrialCount;
+  for (const auto& decoder : circuit().decoding.GetDecoderIdentifiers()) {
+    const auto circuitStatistics = batchStatistics.find(decoder);
+    for (const auto& [circuitConfig, idealExpectation] : circuit().GetIdealCircuitObservableExpectation()) {
+      (void)(idealExpectation);
+      if (circuitStatistics == batchStatistics.end() || !circuitStatistics->second.contains(circuitConfig)) {
+        return 0;
+      }
+      const double totalNumTrials = SumExperimentStats(circuitStatistics->second.at(circuitConfig)).totalNumTrials;
+      const auto trialCount = static_cast<std::uint64_t>(std::max(totalNumTrials, 0.0));
+      smallestTrialCount = std::min(smallestTrialCount.value_or(trialCount), trialCount);
+    }
+  }
+  return smallestTrialCount.value_or(0);
 }
 
 void Experiment::LoadCumulativeStatsForActiveStratum() {

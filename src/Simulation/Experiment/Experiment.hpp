@@ -47,6 +47,11 @@
 #include <vector>
 
 ////////////////////////////////////////////////////////////
+/// @brief Largest share of the probability of any fault that Experiment::AllocateTrials() may leave without trials.
+////////////////////////////////////////////////////////////
+inline constexpr double MAX_UNALLOCATED_FAULT_PROBABILITY = 1e-6;
+
+////////////////////////////////////////////////////////////
 /// @brief Absolute confidence-interval (CI) half-width accepted regardless of the relative-precision criterion.
 ////////////////////////////////////////////////////////////
 inline constexpr double ABSOLUTE_CI_NEAR_ZERO_CEILING = 1e-12;
@@ -218,6 +223,13 @@ class Experiment {
     std::uint64_t GetCumulativeTrialCount() const;
 
     ////////////////////////////////////////////////////////////
+    /// @brief Returns the fewest trials that any decoder and circuit has for the active fault count.
+    ///
+    /// @return Smallest loaded cumulative trial count, or zero if a decoder or circuit has none.
+    ////////////////////////////////////////////////////////////
+    std::uint64_t GetSmallestTrialCount() const;
+
+    ////////////////////////////////////////////////////////////
     /// @brief Returns fault counts to simulate for a reference noise parameter.
     ///
     /// Used for simulation scheduling only (not collation). Seeds from configuration:
@@ -239,6 +251,29 @@ class Experiment {
     ///         sampled count and @c min(MaxFaultCount, fault locations) (RequireNonEmptyFaultCountRange()).
     ////////////////////////////////////////////////////////////
     std::set<std::size_t> GetRelevantFaultCounts(double noiseParameter, double convergenceThreshold = 0.0) const;
+
+    ////////////////////////////////////////////////////////////
+    /// @brief Divides a total number of trials over the fault counts by how likely each count is.
+    ///
+    /// Each selected count @c k gets the share @c P(k) of the total, rounded up, but at least @p minimumTrials. The
+    /// shares are relative to the selected counts, so they add up to slightly more than the total. Zero faults need no
+    /// trials, because the result is then known.
+    ///
+    /// The most likely counts are selected until those left out hold at most @c MAX_UNALLOCATED_FAULT_PROBABILITY of
+    /// the probability of having any fault. With @c useFaultCountRange, every count in the range is selected instead.
+    ///
+    /// @param noiseParameter Noise parameter for @c P(k).
+    /// @param totalTrials Number of trials to divide.
+    /// @param minimumTrials Fewest trials for a selected count.
+    /// @return Selected fault counts and the number of trials for each; empty without fault locations.
+    /// @throws std::logic_error If rejection sampling or interpolation over the fault counts is enabled, or the
+    ///         encoding rejects runs, so that the number of usable trials is not known beforehand.
+    /// @throws std::invalid_argument If the range contains no fault count, or none with a positive probability.
+    ////////////////////////////////////////////////////////////
+    std::map<std::size_t, std::size_t> AllocateTrials(
+        double noiseParameter,
+        std::size_t totalTrials,
+        std::size_t minimumTrials) const;
 
     ////////////////////////////////////////////////////////////
     /// @brief Interpolate-mode upper fault count for a reference noise parameter.

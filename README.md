@@ -315,6 +315,14 @@ MaxAttemptsPerTrial = 100
 # True limits sampled fault counts to MinFaultCount..MaxFaultCount (defaults 1 and 100).
 UseFaultCountRange = False
 
+# Optional: a fixed number of trials per physical-metric point, divided over the fault counts by how likely each is.
+# Give one number, or one for each point in increasing order. Each simulated fault count gets at least
+# MinTrialsPerFaultCount trials (default 20), which come on top. ConvergenceThreshold is then not used to stop, and
+# saved trials count, so repeating a finished run adds none. Needs UseRejectionSampling = False,
+# InterpolateFaultCounts = False, StabilizerState, and an encoding other than CliNR and FourTwoTwoCode.
+# TotalTrials = 50000
+# MinTrialsPerFaultCount = 20
+
 [DataProcessing]
 
 # Two-sided confidence level in percent for uncertainty estimates.
